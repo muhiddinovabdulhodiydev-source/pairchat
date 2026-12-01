@@ -279,34 +279,44 @@ class _SuperadminScreenState extends State<SuperadminScreen> {
                   PopupMenuButton<String>(
                     iconColor: subColor,
                     onSelected: (action) async {
-                      if (action == 'chat') {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(builder: (_) => ChatScreen(partner: user)),
-                        );
-                      } else if (action == 'invite_pair') {
-                        await state.sendPairInvite(user.id, label: '${state.currentUser?.displayName ?? 'Juft'} ❤️ ${user.displayName}');
+                      try {
+                        if (action == 'chat') {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => ChatScreen(partner: user)),
+                          );
+                        } else if (action == 'invite_pair') {
+                          await state.sendPairInvite(user.id, label: '${state.currentUser?.displayName ?? 'Juft'} ❤️ ${user.displayName}');
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('${user.displayName} ga ochiq rozilik bilan juft bo‘lish taklifi yuborildi!')),
+                            );
+                          }
+                        } else if (action == 'map') {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => FullMapScreen(focusPartner: user)),
+                          );
+                        } else if (action == 'password') {
+                          _showResetPasswordDialog(context, state, user);
+                        } else if (action == 'toggle_active') {
+                          await state.adminUpdateUser(user.id, active: !user.active);
+                        } else if (action == 'delete') {
+                          await state.adminDeleteUser(user.id);
+                        }
+                      } catch (e) {
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('${user.displayName} ga ochiq rozilik bilan juft bo‘lish taklifi yuborildi!')),
+                            SnackBar(content: Text(e.toString())),
                           );
                         }
-                      } else if (action == 'map') {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(builder: (_) => FullMapScreen(focusPartner: user)),
-                        );
-                      } else if (action == 'password') {
-                        _showResetPasswordDialog(context, state, user);
-                      } else if (action == 'toggle_active') {
-                        await state.adminUpdateUser(user.id, active: !user.active);
-                      } else if (action == 'delete') {
-                        await state.adminDeleteUser(user.id);
                       }
                     },
                     itemBuilder: (_) => [
                       const PopupMenuItem(value: 'chat', child: Text('Suhbat ochish')),
-                      const PopupMenuItem(value: 'invite_pair', child: Text('Juft bo‘lish taklifi yuborish')),
+                      if (!state.useFirebaseOnly)
+                        const PopupMenuItem(value: 'invite_pair', child: Text('Juft bo‘lish taklifi yuborish')),
                       const PopupMenuItem(value: 'map', child: Text('Lokatsiyani xaritada ko‘rish')),
-                      const PopupMenuItem(value: 'password', child: Text('Parolni almashtirish')),
+                      if (!state.useFirebaseOnly)
+                        const PopupMenuItem(value: 'password', child: Text('Parolni almashtirish')),
                       PopupMenuItem(
                         value: 'toggle_active',
                         child: Text(user.active ? 'Bloklash' : 'Blokdan chiqarish'),
@@ -436,7 +446,9 @@ class _SuperadminScreenState extends State<SuperadminScreen> {
                 TextField(
                   controller: passCtrl,
                   obscureText: true,
-                  decoration: const InputDecoration(labelText: 'Parol (kamida 4 belgi)'),
+                  decoration: InputDecoration(
+                    labelText: state.useFirebaseOnly ? 'Parol (kamida 6 belgi)' : 'Parol (kamida 4 belgi)',
+                  ),
                 ),
                 if (existingUsers.isNotEmpty) ...[
                   const SizedBox(height: 12),
@@ -462,12 +474,18 @@ class _SuperadminScreenState extends State<SuperadminScreen> {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor qilish')),
             FilledButton(
               onPressed: () async {
+                final uname = usernameCtrl.text.trim();
+                final minPass = state.useFirebaseOnly ? 6 : 4;
+                if (uname.isEmpty || passCtrl.text.length < minPass) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Username va kamida $minPass belgili parol kiriting')),
+                  );
+                  return;
+                }
                 try {
                   await state.adminCreateUser(
-                    username: usernameCtrl.text.trim(),
-                    displayName: nameCtrl.text.trim().isEmpty
-                        ? usernameCtrl.text.trim()
-                        : nameCtrl.text.trim(),
+                    username: uname,
+                    displayName: nameCtrl.text.trim().isEmpty ? uname : nameCtrl.text.trim(),
                     password: passCtrl.text,
                     partnerId: selectedPartnerId,
                   );
@@ -531,6 +549,12 @@ class _SuperadminScreenState extends State<SuperadminScreen> {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor qilish')),
             FilledButton(
               onPressed: () async {
+                if (userA == userB) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('2 ta har xil foydalanuvchini tanlang')),
+                  );
+                  return;
+                }
                 try {
                   await state.adminCreatePair(userA, userB, label: labelCtrl.text.trim());
                   if (ctx.mounted) Navigator.pop(ctx);

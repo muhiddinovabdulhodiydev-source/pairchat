@@ -279,7 +279,7 @@ void main() {
       online: true,
     );
 
-    // 1. Incoming request: receiver sees explicit consent buttons ("15 kunga ruxsat" / "Faqat shu marta ruxsat berish" / "Rad etish") and NO-background notice
+    // 1. Incoming request: receiver sees explicit terms consent checkbox and disabled submit button until accepted
     await tester.pumpWidget(
       ChangeNotifierProvider.value(
         value: state,
@@ -293,10 +293,10 @@ void main() {
       ),
     );
     expect(find.textContaining('kamera so‘rovi yubordi'), findsOneWidget);
-    expect(find.textContaining('orqa fonda ISHLAMAYDI'), findsOneWidget);
-    expect(find.text('15 kunga ruxsat'), findsOneWidget);
-    expect(find.text('Faqat shu marta ruxsat berish'), findsOneWidget);
-    expect(find.text('Rad etish'), findsOneWidget);
+    expect(find.text('Xizmat shartlariga roziman'), findsOneWidget);
+    expect(find.text('Rozilik bildirish va ruxsat berish'), findsOneWidget);
+    final btnBefore = tester.widget<ElevatedButton>(find.byType(ElevatedButton));
+    expect(btnBefore.onPressed, isNull);
 
     // 2. Outgoing request: requester waits until partner explicitly grants permission
     await tester.pumpWidget(
@@ -314,7 +314,6 @@ void main() {
     );
     await tester.pump();
     expect(find.textContaining('so‘rov yuborildi'), findsOneWidget);
-    expect(find.text('Bekor qilish'), findsOneWidget);
     expect(state.cameraSession?.sessionId, 'cam_ui_2');
     expect(state.cameraSession?.status, 'pending');
   });

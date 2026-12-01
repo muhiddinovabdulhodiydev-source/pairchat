@@ -4,6 +4,9 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:battery_plus/battery_plus.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
@@ -12,10 +15,13 @@ import 'package:http/http.dart' as http;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../firebase_options.dart';
+
 const String kPrefServerUrl = 'pairchat_server_url';
 const String kPrefToken = 'pairchat_auth_token';
 const String kPrefUserId = 'pairchat_user_id';
 const String kPrefBgEnabled = 'pairchat_bg_enabled';
+const String kPrefUseFirebaseOnly = 'pairchat_use_firebase_only';
 
 const MethodChannel _powerChannel = MethodChannel('com.pairchat.app/power');
 
@@ -143,10 +149,24 @@ class BackgroundLocationManager {
   /// Called ONLY on explicit logout or complete phone power-off (ACTION_SHUTDOWN).
   static Future<void> stopOnDevicePowerOff() async {
     final prefs = await SharedPreferences.getInstance();
+    final useFirebase = prefs.getBool(kPrefUseFirebaseOnly) ?? true;
     final serverUrl = prefs.getString(kPrefServerUrl);
     final token = prefs.getString(kPrefToken);
 
-    if (serverUrl != null && token != null && token.isNotEmpty) {
+    if (useFirebase) {
+      try {
+        if (Firebase.apps.isEmpty) {
+          await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+        }
+        final uid = FirebaseAuth.instance.currentUser?.uid;
+        if (uid != null) {
+          await FirebaseDatabase.instance.ref('users/$uid').update({
+            'online': false,
+            'lastSeenAt': ServerValue.timestamp,
+          });
+        }
+      } catch (_) {}
+    } else if (serverUrl != null && token != null && token.isNotEmpty) {
       try {
         final clean = serverUrl.endsWith('/') ? serverUrl.substring(0, serverUrl.length - 1) : serverUrl;
         await http.post(
@@ -243,31 +263,18 @@ void onBackgroundServiceStart(ServiceInstance service) async {
   });
 
   Future<void> pushPosition(Position pos) async {
-    if (serverUrl.isEmpty || token.isEmpty) return;
+    final useFirebase = prefs.getBool(kPrefUseFirebaseOnly) ?? true;
     int? batteryLevel;
     try {
       batteryLevel = await Battery().batteryLevel;
     } catch (_) {}
 
-    final clean = serverUrl.endsWith('/') ? serverUrl.substring(0, serverUrl.length - 1) : serverUrl;
-    try {
-      await http.post(
-        Uri.parse('$clean/api/location'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $token',
-        },
-        body: jsonEncode({
-          'lat': pos.latitude,
-          'lng': pos.longitude,
-          'accuracy': pos.accuracy,
-          'speed': pos.speed,
-          'heading': pos.heading,
-          'battery': batteryLevel,
-          'isBackground': true,
-        }),
-      ).timeout(const Duration(seconds: 8));
-    } catch (_) {}
+    if (useFirebase) {
+      await _writeFirebaseBackgroundLocation(pos, batteryLevel);
+    } else {
+      if (serverUrl.isEmpty || token.isEmpty) return;
+      await _postServerBackgroundLocation(serverUrl, token, pos, batteryLevel);
+    }
 
     if (service is AndroidServiceInstance) {
       service.setForegroundNotificationInfo(
@@ -311,25 +318,37 @@ void onBackgroundServiceStart(ServiceInstance service) async {
   });
 }
 
-Future<void> _pushSingleBackgroundFix() async {
+/// Writes a background GPS fix directly to Firebase RTDB when authenticated.
+Future<void> _writeFirebaseBackgroundLocation(Position pos, int? batteryLevel) async {
   try {
-    final prefs = await SharedPreferences.getInstance();
-    final serverUrl = prefs.getString(kPrefServerUrl) ?? '';
-    final token = prefs.getString(kPrefToken) ?? '';
-    if (serverUrl.isEmpty || token.isEmpty) return;
+    if (Firebase.apps.isEmpty) {
+      await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+    }
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    await FirebaseDatabase.instance.ref('users/$uid/location').set({
+      'lat': pos.latitude,
+      'lng': pos.longitude,
+      'accuracy': pos.accuracy,
+      'speed': pos.speed,
+      'heading': pos.heading,
+      if (batteryLevel != null) 'battery': batteryLevel,
+      'isBackground': true,
+      'devicePoweredOff': false,
+      'updatedAt': DateTime.now().millisecondsSinceEpoch,
+    });
+  } catch (_) {}
+}
 
-    final pos = await Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        timeLimit: Duration(seconds: 10),
-      ),
-    );
-    int? batteryLevel;
-    try {
-      batteryLevel = await Battery().batteryLevel;
-    } catch (_) {}
-
-    final clean = serverUrl.endsWith('/') ? serverUrl.substring(0, serverUrl.length - 1) : serverUrl;
+/// Posts a background GPS fix to the custom HTTP backend server.
+Future<void> _postServerBackgroundLocation(
+  String serverUrl,
+  String token,
+  Position pos,
+  int? batteryLevel,
+) async {
+  final clean = serverUrl.endsWith('/') ? serverUrl.substring(0, serverUrl.length - 1) : serverUrl;
+  try {
     await http.post(
       Uri.parse('$clean/api/location'),
       headers: {
@@ -346,5 +365,32 @@ Future<void> _pushSingleBackgroundFix() async {
         'isBackground': true,
       }),
     ).timeout(const Duration(seconds: 8));
+  } catch (_) {}
+}
+
+Future<void> _pushSingleBackgroundFix() async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final useFirebase = prefs.getBool(kPrefUseFirebaseOnly) ?? true;
+    final serverUrl = prefs.getString(kPrefServerUrl) ?? '';
+    final token = prefs.getString(kPrefToken) ?? '';
+    if (!useFirebase && (serverUrl.isEmpty || token.isEmpty)) return;
+
+    final pos = await Geolocator.getCurrentPosition(
+      locationSettings: const LocationSettings(
+        accuracy: LocationAccuracy.high,
+        timeLimit: Duration(seconds: 10),
+      ),
+    );
+    int? batteryLevel;
+    try {
+      batteryLevel = await Battery().batteryLevel;
+    } catch (_) {}
+
+    if (useFirebase) {
+      await _writeFirebaseBackgroundLocation(pos, batteryLevel);
+    } else {
+      await _postServerBackgroundLocation(serverUrl, token, pos, batteryLevel);
+    }
   } catch (_) {}
 }

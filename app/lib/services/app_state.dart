@@ -280,6 +280,10 @@ class AppState extends ChangeNotifier {
       firebaseStorageConfigured = true;
       firebaseBucketName = FirebaseVaultStorage.nativeBucket;
     }
+    if (useFirebaseOnly) {
+      notifyListeners();
+      return;
+    }
     try {
       final res = await _api.fetchStorageStatus();
       final storage = res['storage'] as Map<String, dynamic>?;

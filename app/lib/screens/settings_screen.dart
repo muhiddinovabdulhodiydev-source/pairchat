@@ -481,8 +481,11 @@ class SettingsScreen extends StatelessWidget {
               Divider(height: 1, color: apple ? Colors.white12 : Colors.grey.shade200),
               ListTile(
                 leading: Icon(apple ? CupertinoIcons.globe : Icons.dns_outlined, color: textColor),
-                title: Text('Server manzili', style: TextStyle(color: textColor)),
-                subtitle: Text(state.serverUrl, style: TextStyle(color: subColor, fontSize: 12)),
+                title: Text('Server rejimi', style: TextStyle(color: textColor)),
+                subtitle: Text(
+                  state.useFirebaseOnly ? 'Firebase (Serversiz • E2E)' : state.serverUrl,
+                  style: TextStyle(color: subColor, fontSize: 12),
+                ),
               ),
               Divider(height: 1, color: apple ? Colors.white12 : Colors.grey.shade200),
               ListTile(

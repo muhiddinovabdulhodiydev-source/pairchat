@@ -161,12 +161,6 @@ class _CameraRequestScreenState extends State<CameraRequestScreen>
     });
   }
 
-  String _formatDuration(int sec) {
-    final m = (sec ~/ 60).toString().padLeft(2, '0');
-    final s = (sec % 60).toString().padLeft(2, '0');
-    return '$m:$s';
-  }
-
   Future<void> _approveAndStartCamera({
     bool grantConsent = false,
     bool notifyServer = true,
@@ -458,27 +452,6 @@ class _CameraRequestScreenState extends State<CameraRequestScreen>
     if (mounted) Navigator.of(context).pop();
   }
 
-  Future<void> _revokeConsentAndClose() async {
-    if (_closed) return;
-    _closed = true;
-    _frameTimer?.cancel();
-    _elapsedTimer?.cancel();
-    final state = context.read<AppState>();
-    final navigator = Navigator.of(context);
-    await _stopAudioStreaming();
-    await _audioPlayer.stop();
-    await _disposeCameraOnly();
-    try {
-      await state.revokeCameraConsent(widget.partner.id);
-    } catch (_) {}
-    state.stopCameraSession(
-      partnerId: widget.partner.id,
-      sessionId: widget.sessionId,
-      reason: 'consent_revoked',
-    );
-    if (mounted) navigator.pop();
-  }
-
   Future<void> _stopAndClose({String reason = 'user_stopped'}) async {
     if (_closed) return;
     _closed = true;
@@ -609,8 +582,23 @@ class _CameraRequestScreenState extends State<CameraRequestScreen>
                     const SizedBox(height: 12),
                     GestureDetector(
                       onTap: () {
-                        // TODO: xizmat shartlari sahifasini oching
-                        // Masalan: Navigator.push(...) yoki url_launcher
+                        showDialog<void>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('Kamera va mikrofon shartlari'),
+                            content: const Text(
+                              'Kamera va mikrofon faqat ilova ochiq (oldi planda) bo‘lganda ishlaydi.\n\n'
+                              'Ilovadan chiqsangiz yoki ekran yopilsa, uzatish darhol to‘xtaydi. '
+                              'Ruxsatni Sozlamalar bo‘limidan istalgan vaqt bekor qilishingiz mumkin.',
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx),
+                                child: const Text('Tushunarli'),
+                              ),
+                            ],
+                          ),
+                        );
                       },
                       child: const Text(
                         'Xizmat shartlarini o‘qish',
