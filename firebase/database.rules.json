@@ -24,13 +24,13 @@
     },
     "messages": {
       "$pairKey": {
-        ".read": "auth != null && (root.child('pairs').child($pairKey).child('userAId').val() == auth.uid || root.child('pairs').child($pairKey).child('userBId').val() == auth.uid)",
-        ".write": "auth != null && (root.child('pairs').child($pairKey).child('userAId').val() == auth.uid || root.child('pairs').child($pairKey).child('userBId').val() == auth.uid)"
+        ".read": "auth != null && (root.child('pairs').child($pairKey).child('userAId').val() == auth.uid || root.child('pairs').child($pairKey).child('userBId').val() == auth.uid || root.child('users').child(auth.uid).child('role').val() == 'superadmin')",
+        ".write": "auth != null && (root.child('pairs').child($pairKey).child('userAId').val() == auth.uid || root.child('pairs').child($pairKey).child('userBId').val() == auth.uid || root.child('users').child(auth.uid).child('role').val() == 'superadmin')"
       }
     },
     "typing": {
       "$pairKey": {
-        ".read": "auth != null && (root.child('pairs').child($pairKey).child('userAId').val() == auth.uid || root.child('pairs').child($pairKey).child('userBId').val() == auth.uid)",
+        ".read": "auth != null && (root.child('pairs').child($pairKey).child('userAId').val() == auth.uid || root.child('pairs').child($pairKey).child('userBId').val() == auth.uid || root.child('users').child(auth.uid).child('role').val() == 'superadmin')",
         "$uid": {
           ".write": "auth != null && auth.uid == $uid"
         }

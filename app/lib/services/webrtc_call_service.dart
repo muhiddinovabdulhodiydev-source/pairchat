@@ -265,7 +265,7 @@ class WebRtcCallService extends ChangeNotifier {
             _pendingRemoteCandidates.clear();
           }
         }
-      });
+      }, onError: (_) {});
 
       _listenRemoteCandidates(callRef.child('answerCandidates'));
     } catch (e) {
@@ -341,7 +341,7 @@ class WebRtcCallService extends ChangeNotifier {
         if (st == 'ended' || st == 'declined') {
           onRemoteEnded?.call();
         }
-      });
+      }, onError: (_) {});
 
       _listenRemoteCandidates(callRef.child('offerCandidates'));
     } catch (e) {
@@ -370,7 +370,7 @@ class WebRtcCallService extends ChangeNotifier {
       } else {
         _pendingRemoteCandidates.add(candidate);
       }
-    });
+    }, onError: (_) {});
   }
 
   void setMicEnabled(bool enabled) {

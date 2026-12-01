@@ -154,6 +154,7 @@ class FirebaseBackendService {
           }
           throw ApiException('Firebase kirish xatosi: ${ce.message ?? ce.code}');
         }
+        final token = (await cred.user!.getIdToken(true)) ?? cred.user!.uid;
         await _rtdb.ref('users/${cred.user!.uid}').set({
           'username': 'superadmin',
           'displayName': 'Superadmin',
@@ -164,12 +165,16 @@ class FirebaseBackendService {
           'lastSeenAt': ServerValue.timestamp,
           'createdAt': ServerValue.timestamp,
         });
+        _currentUserId = cred.user!.uid;
+        final snap = await _rtdb.ref('users/${cred.user!.uid}').get();
+        return (token, _userFromMap(cred.user!.uid, _asMap(snap.value)).copyWith(online: true));
       } else {
         throw ApiException('Firebase kirish xatosi: ${e.message ?? e.code}');
       }
     }
 
     final uid = cred.user!.uid;
+    final token = (await cred.user!.getIdToken(true)) ?? uid;
     var snap = await _rtdb.ref('users/$uid').get();
     if ((!snap.exists || snap.value is! Map) && cleanUser == 'superadmin') {
       await _rtdb.ref('users/$uid').set({
@@ -195,7 +200,6 @@ class FirebaseBackendService {
 
     await _markOnlineWithDisconnect(uid);
     _currentUserId = uid;
-    final token = (await cred.user!.getIdToken()) ?? uid;
     return (token, user.copyWith(online: true));
   }
 
@@ -281,7 +285,7 @@ class FirebaseBackendService {
           'fromName': (d['callerName'] ?? 'Sherigingiz').toString(),
           'video': d['video'] == true,
         });
-      }),
+      }, onError: (_) {}),
     );
 
     // 1b. Incoming & active foreground-only camera sessions over Realtime DB
@@ -290,7 +294,7 @@ class FirebaseBackendService {
         final sid = ev.snapshot.key ?? '';
         if (sid.isEmpty) return;
         _watchCameraSession(sid, myUserId);
-      }),
+      }, onError: (_) {}),
     );
 
     // 2. Subscribe to existing & newly created pairs' presence, live GPS, typing & E2E messages
@@ -333,7 +337,7 @@ class FirebaseBackendService {
                 },
               });
             }
-          }),
+          }, onError: (_) {}),
         );
 
         // Pair messages stream
@@ -343,7 +347,7 @@ class FirebaseBackendService {
             if (id.isEmpty) return;
             final msg = await _messageFromMap(id, _asMap(ev.snapshot.value), myUserId, partnerId);
             _eventsController.add({'event': 'message', 'message': msg.toJson()});
-          }),
+          }, onError: (_) {}),
         );
 
         // Typing indicator
@@ -354,7 +358,7 @@ class FirebaseBackendService {
               'userId': partnerId,
               'isTyping': ev.snapshot.value == true,
             });
-          }),
+          }, onError: (_) {}),
         );
 
         // Real-time Firebase camera consent sync (both directions)
@@ -379,14 +383,16 @@ class FirebaseBackendService {
         _subs.add(
           _rtdb.ref('cameraConsents/${myUserId}_$partnerId').onValue.listen(
                 (ev) => emitConsent(myUserId, partnerId, ev.snapshot),
+                onError: (_) {},
               ),
         );
         _subs.add(
           _rtdb.ref('cameraConsents/${partnerId}_$myUserId').onValue.listen(
                 (ev) => emitConsent(partnerId, myUserId, ev.snapshot),
+                onError: (_) {},
               ),
         );
-      }),
+      }, onError: (_) {}),
     );
   }
 
@@ -466,7 +472,7 @@ class FirebaseBackendService {
             'lens': d['requestedLens'].toString(),
           });
         }
-      }),
+      }, onError: (_) {}),
     );
   }
 
