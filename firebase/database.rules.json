@@ -5,10 +5,10 @@
       "$uid": {
         ".write": "auth != null && (auth.uid == $uid || root.child('users').child(auth.uid).child('role').val() == 'superadmin')",
         "role": {
-          ".validate": "root.child('users').child(auth.uid).child('role').val() == 'superadmin' || (!data.exists() && newData.val() == 'superadmin' && auth.token.email == 'superadmin@pome.app') || (data.exists() && newData.val() == data.val())"
+          ".validate": "auth != null && (root.child('users').child(auth.uid).child('role').val() == 'superadmin' || (!data.exists() && newData.val() == 'superadmin' && auth.token.email == 'superadmin@pome.app') || (data.exists() && newData.val() == data.val()))"
         },
         "active": {
-          ".validate": "root.child('users').child(auth.uid).child('role').val() == 'superadmin' || (!data.exists() && newData.val() == true) || (data.exists() && newData.val() == data.val())"
+          ".validate": "auth != null && (root.child('users').child(auth.uid).child('role').val() == 'superadmin' || (!data.exists() && newData.val() == true) || (data.exists() && newData.val() == data.val()))"
         }
       }
     },
