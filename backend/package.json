@@ -1,0 +1,10 @@
+{
+  "name": "pair-chat-backend",
+  "version": "1.0.0",
+  "description": "Zero-dependency realtime chat, Superadmin account management, and live partner location backend for PairChat",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/api.test.js"
+  }
+}
