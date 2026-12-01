@@ -7,14 +7,20 @@ service firebase.storage {
   match /b/{bucket}/o {
     // Encrypted couple media blobs (.pomeb)
     match /pome_media/{pairKey}/{fileName} {
-      allow read, write: if request.auth != null
+      allow read: if request.auth != null
+        && fileName.matches('.*\\.pomeb$');
+      allow write: if request.auth != null
         && fileName.matches('.*\\.pomeb$')
         && request.resource.size < 20 * 1024 * 1024;
     }
 
     // Encrypted single-file vault backups (.pomev)
     match /pome_vaults/{userId}/{fileName} {
-      allow read, write: if request.auth != null
+      allow read: if request.auth != null
+        && request.auth.uid == userId
+        && fileName == 'pome_vault.pomev';
+      allow write: if request.auth != null
+        && request.auth.uid == userId
         && fileName == 'pome_vault.pomev'
         && request.resource.size < 50 * 1024 * 1024;
     }

@@ -293,71 +293,74 @@ class FirebaseBackendService {
       }),
     );
 
-    // 2. Subscribe to every pair's partner presence, live GPS, typing & E2E messages
-    final userPairsSnap = await _rtdb.ref('userPairs/$myUserId').get();
-    final pairMap = _asMap(userPairsSnap.value);
-    for (final entry in pairMap.entries) {
-      final partnerId = entry.key;
-      final pk = pairKeyOf(myUserId, partnerId);
+    // 2. Subscribe to existing & newly created pairs' presence, live GPS, typing & E2E messages
+    _subs.add(
+      _rtdb.ref('userPairs/$myUserId').onChildAdded.listen((ev) {
+        final partnerId = ev.snapshot.key ?? '';
+        if (partnerId.isEmpty || _watchedPartners.contains(partnerId)) return;
+        _watchedPartners.add(partnerId);
+        final pk = pairKeyOf(myUserId, partnerId);
 
-      // Partner user node (presence + live location + mood)
-      _subs.add(
-        _rtdb.ref('users/$partnerId').onValue.listen((ev) {
-          if (!ev.snapshot.exists) return;
-          final u = _userFromMap(partnerId, _asMap(ev.snapshot.value));
-          _eventsController.add({
-            'event': 'presence',
-            'userId': u.id,
-            'online': u.online,
-            'lastSeenAt': u.lastSeenAt?.toIso8601String(),
-          });
-          if (u.mood != null) {
-            _eventsController.add({'event': 'mood_update', 'userId': u.id, 'mood': u.mood});
-          }
-          if (u.location != null) {
-            final l = u.location!;
+        // Partner user node (presence + live location + mood)
+        _subs.add(
+          _rtdb.ref('users/$partnerId').onValue.listen((ev) {
+            if (!ev.snapshot.exists) return;
+            final u = _userFromMap(partnerId, _asMap(ev.snapshot.value));
             _eventsController.add({
-              'event': 'location_update',
-              'location': {
-                'userId': l.userId,
-                'lat': l.lat,
-                'lng': l.lng,
-                'accuracy': l.accuracy,
-                'speed': l.speed,
-                'heading': l.heading,
-                'battery': l.battery,
-                'isBackground': l.isBackground,
-                'devicePoweredOff': l.devicePoweredOff,
-                'updatedAt': l.updatedAt.toIso8601String(),
-              },
+              'event': 'presence',
+              'userId': u.id,
+              'online': u.online,
+              'lastSeenAt': u.lastSeenAt?.toIso8601String(),
             });
-          }
-        }),
-      );
+            if (u.mood != null) {
+              _eventsController.add({'event': 'mood_update', 'userId': u.id, 'mood': u.mood});
+            }
+            if (u.location != null) {
+              final l = u.location!;
+              _eventsController.add({
+                'event': 'location_update',
+                'location': {
+                  'userId': l.userId,
+                  'lat': l.lat,
+                  'lng': l.lng,
+                  'accuracy': l.accuracy,
+                  'speed': l.speed,
+                  'heading': l.heading,
+                  'battery': l.battery,
+                  'isBackground': l.isBackground,
+                  'devicePoweredOff': l.devicePoweredOff,
+                  'updatedAt': l.updatedAt.toIso8601String(),
+                },
+              });
+            }
+          }),
+        );
 
-      // Pair messages stream
-      _subs.add(
-        _rtdb.ref('messages/$pk').limitToLast(40).onChildAdded.listen((ev) async {
-          final id = ev.snapshot.key ?? '';
-          if (id.isEmpty) return;
-          final msg = await _messageFromMap(id, _asMap(ev.snapshot.value), myUserId, partnerId);
-          _eventsController.add({'event': 'message', 'message': msg.toJson()});
-        }),
-      );
+        // Pair messages stream
+        _subs.add(
+          _rtdb.ref('messages/$pk').limitToLast(40).onChildAdded.listen((ev) async {
+            final id = ev.snapshot.key ?? '';
+            if (id.isEmpty) return;
+            final msg = await _messageFromMap(id, _asMap(ev.snapshot.value), myUserId, partnerId);
+            _eventsController.add({'event': 'message', 'message': msg.toJson()});
+          }),
+        );
 
-      // Typing indicator
-      _subs.add(
-        _rtdb.ref('typing/$pk/$partnerId').onValue.listen((ev) {
-          _eventsController.add({
-            'event': 'typing',
-            'userId': partnerId,
-            'isTyping': ev.snapshot.value == true,
-          });
-        }),
-      );
-    }
+        // Typing indicator
+        _subs.add(
+          _rtdb.ref('typing/$pk/$partnerId').onValue.listen((ev) {
+            _eventsController.add({
+              'event': 'typing',
+              'userId': partnerId,
+              'isTyping': ev.snapshot.value == true,
+            });
+          }),
+        );
+      }),
+    );
   }
 
+  final Set<String> _watchedPartners = {};
   final Set<String> _watchedCameraSessions = {};
 
   void _watchCameraSession(String sid, String myUserId) {
@@ -469,6 +472,7 @@ class FirebaseBackendService {
       s.cancel();
     }
     _subs.clear();
+    _watchedPartners.clear();
     _watchedCameraSessions.clear();
   }
 
@@ -731,6 +735,15 @@ class FirebaseBackendService {
   }
 
   Future<void> deleteUser(String userId) async {
+    final upSnap = await _rtdb.ref('userPairs/$userId').get();
+    if (upSnap.exists && upSnap.value is Map) {
+      for (final partnerId in _asMap(upSnap.value).keys) {
+        final pk = pairKeyOf(userId, partnerId);
+        await _rtdb.ref('userPairs/$partnerId/$userId').remove();
+        await _rtdb.ref('pairs/$pk').remove();
+      }
+      await _rtdb.ref('userPairs/$userId').remove();
+    }
     await _rtdb.ref('users/$userId').remove();
   }
 

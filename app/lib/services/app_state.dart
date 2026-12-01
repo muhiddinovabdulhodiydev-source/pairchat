@@ -646,14 +646,23 @@ class AppState extends ChangeNotifier {
   /// Sends a simulated or manual coordinate fix (helpful on desktop/simulators without GPS hardware).
   Future<void> sendManualLocation(double lat, double lng) async {
     if (!isLoggedIn) return;
-    final loc = await _api.sendLocation(
-      lat: lat,
-      lng: lng,
-      accuracy: 5,
-      speed: 0,
-      battery: 100,
-      isBackground: false,
-    );
+    final loc = useFirebaseOnly
+        ? await firebaseBackend.sendLocation(
+            lat: lat,
+            lng: lng,
+            accuracy: 5,
+            speed: 0,
+            battery: 100,
+            isBackground: false,
+          )
+        : await _api.sendLocation(
+            lat: lat,
+            lng: lng,
+            accuracy: 5,
+            speed: 0,
+            battery: 100,
+            isBackground: false,
+          );
     liveLocations[currentUser!.id] = loc;
     notifyListeners();
   }
@@ -924,6 +933,10 @@ class AppState extends ChangeNotifier {
       }
     }
 
+    if (useFirebaseOnly) {
+      throw ApiException('Firebase Storage sozlanmagan yoki yuklash muvaffaqiyatsiz');
+    }
+
     final bytes = await file.readAsBytes();
     final res = await _api.uploadVaultBackup(bytes);
     lastVaultBackupAt = DateTime.now();
@@ -938,9 +951,15 @@ class AppState extends ChangeNotifier {
     if (!vault.isInitialized) await vault.initialize();
     Uint8List? bytes;
     if (FirebaseVaultStorage.isNativeFirebaseReady && currentUser != null) {
-      bytes = await FirebaseVaultStorage.downloadVaultFile(currentUser!.id);
+      try {
+        bytes = await FirebaseVaultStorage.downloadVaultFile(currentUser!.id);
+      } catch (_) {
+        bytes = null;
+      }
     }
-    bytes ??= await _api.downloadVaultBackup();
+    if (!useFirebaseOnly) {
+      bytes ??= await _api.downloadVaultBackup();
+    }
     if (bytes == null || bytes.isEmpty) {
       throw ApiException('Firebase Storage da .pomev zaxira topilmadi');
     }
@@ -1147,7 +1166,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> refreshPairInvites() async {
-    if (!isLoggedIn) return;
+    if (!isLoggedIn || useFirebaseOnly) return;
     try {
       pendingPairInvites = await _api.fetchPairInvites();
       notifyListeners();
@@ -1155,10 +1174,14 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> sendPairInvite(String targetUserId, {String label = ''}) async {
+    if (useFirebaseOnly) {
+      throw ApiException('Firebase rejimida juftliklar Superadmin orqali bog‘lanadi');
+    }
     await _api.sendPairInvite(targetUserId, label: label);
   }
 
   Future<void> respondToPairInvite(String inviteId, {required bool accept}) async {
+    if (useFirebaseOnly) return;
     await _api.respondToPairInvite(inviteId, accept: accept);
     pendingPairInvites = pendingPairInvites.where((i) => i.id != inviteId).toList();
     await refreshChats();
@@ -1175,12 +1198,14 @@ class AppState extends ChangeNotifier {
       isIncoming: false,
       status: 'ringing',
     );
-    _api.sendWsEvent({
-      'event': 'call_invite',
-      'partnerId': partnerId,
-      'callId': callId,
-      'video': video,
-    });
+    if (!useFirebaseOnly) {
+      _api.sendWsEvent({
+        'event': 'call_invite',
+        'partnerId': partnerId,
+        'callId': callId,
+        'video': video,
+      });
+    }
     notifyListeners();
   }
 
@@ -1192,31 +1217,37 @@ class AppState extends ChangeNotifier {
     if (activeCall != null) {
       activeCall = activeCall!.copyWith(status: 'connected');
     }
-    _api.sendWsEvent({
-      'event': 'call_accept',
-      'partnerId': partnerId,
-      'callId': callId,
-      'video': video,
-    });
+    if (!useFirebaseOnly) {
+      _api.sendWsEvent({
+        'event': 'call_accept',
+        'partnerId': partnerId,
+        'callId': callId,
+        'video': video,
+      });
+    }
     notifyListeners();
   }
 
   void declineIncomingCall({required String partnerId, required String callId}) {
-    _api.sendWsEvent({
-      'event': 'call_decline',
-      'partnerId': partnerId,
-      'callId': callId,
-    });
+    if (!useFirebaseOnly) {
+      _api.sendWsEvent({
+        'event': 'call_decline',
+        'partnerId': partnerId,
+        'callId': callId,
+      });
+    }
     activeCall = null;
     notifyListeners();
   }
 
   void endActiveCall({required String partnerId, required String callId}) {
-    _api.sendWsEvent({
-      'event': 'call_end',
-      'partnerId': partnerId,
-      'callId': callId,
-    });
+    if (!useFirebaseOnly) {
+      _api.sendWsEvent({
+        'event': 'call_end',
+        'partnerId': partnerId,
+        'callId': callId,
+      });
+    }
     activeCall = null;
     notifyListeners();
   }
@@ -1238,12 +1269,14 @@ class AppState extends ChangeNotifier {
       return;
     }
     if (jpegBytes.isEmpty || jpegBytes.length > 900000) return;
-    _api.sendWsEvent({
-      'event': 'call_frame',
-      'partnerId': partnerId,
-      'callId': callId,
-      'frameBase64': base64Encode(jpegBytes),
-    });
+    if (!useFirebaseOnly) {
+      _api.sendWsEvent({
+        'event': 'call_frame',
+        'partnerId': partnerId,
+        'callId': callId,
+        'frameBase64': base64Encode(jpegBytes),
+      });
+    }
   }
 
   // ==================== FOREGROUND-ONLY CONSENT CAMERA REQUEST ====================
