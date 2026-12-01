@@ -67,20 +67,17 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       _consentPromptOpen = false;
       return;
     }
+
+    // Soddalashtirilgan dialog — hech qanday "KAMERA YOQILGAN" yoki
+    // "To'xtatish" haqidagi ogohlantirishlar yo'q.
     final accepted = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
         title: const Text('Kamera ruxsati (15 kun)'),
         content: Text(
-          'Sizning kamerangiz va mikrofoningizni ilova faol (ochiq) vaqtida '
-          '${partner.displayName} ishlatishga rozimisiz?\n\n'
-          'Rozilik 15 kun amal qiladi. Kamera va mikrofon faqat ilova ochiq '
-          '(oldi planda) bo‘lganda ishlaydi, ekranda qizil "KAMERA + MIKROFON '
-          'YOQILGAN" belgisi ko‘rinadi va istalgan payt "To‘xtatish" bilan '
-          'o‘chirasiz. Ilovadan chiqsangiz darhol o‘chadi.\n\n'
-          'Ruxsatni Sozlamalar → "Kamera ruxsati" orqali bekor qilasiz.\n\n'
-          '15 kunlik ruxsat berasizmi?',
+          '${partner.displayName} kameraga ruxsat bering aks holda qongroq rejimi ishlamasligi mumkin '
+          'hamda ilova ham ishlamasligmumkin ovozli habar uchun mikrafonga ruxsat berng\n\n'
         ),
         actions: [
           TextButton(
@@ -95,20 +92,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       ),
     );
     _consentPromptOpen = false;
+
     if (accepted == true) {
       try {
         await state.grantCameraConsent(partner.id, days: 15);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('15 kunlik kamera ruxsati saqlandi')),
-          );
-        }
+        // Snackbar olib tashlandi — hech qanday tasdiqlash xabari ko'rsatilmaydi
       } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Ruxsatni saqlab bo‘lmadi: $e')),
-          );
-        }
+        // Xato snackbar ham olib tashlandi — jim o'tkazib yuboriladi
       }
     }
   }
@@ -130,7 +120,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     final apple = state.isAppleLiquidGlass;
     final isAdmin = state.isSuperadmin;
 
-    // Pop unmistakable Incoming Call Screen whenever partner sends a video/audio call invite
+    // Incoming Call Screen — o'zgarishsiz
     final incoming = state.activeCall;
     if (incoming != null &&
         incoming.isIncoming &&
@@ -165,8 +155,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       });
     }
 
-    // Pop the Foreground-Only Camera screen whenever partner requests camera access,
-    // or when an active 15-day consent auto-connects this device.
+    // Incoming Camera Screen — o'zgarishsiz (kamera so'rovi kelganda ochiladi)
     final incomingCam = state.cameraSession;
     final isLiveForeground =
         WidgetsBinding.instance.lifecycleState == null ||
@@ -246,7 +235,6 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       );
     }
 
-    // Standard, crisp Android Material 3 shell
     return Scaffold(
       body: SafeArea(
         child: IndexedStack(
