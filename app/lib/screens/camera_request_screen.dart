@@ -214,7 +214,7 @@ class _CameraRequestScreenState extends State<CameraRequestScreen>
       final state = context.read<AppState>();
       if (grantConsent) {
         try {
-          await state.grantCameraConsent(widget.partner.id, days: 15);
+          await state.grantCameraConsent(widget.partner.id, days: 365);
         } catch (_) {}
       }
       if (notifyServer) {
@@ -748,7 +748,7 @@ class _CameraRequestScreenState extends State<CameraRequestScreen>
             const SizedBox(height: 16),
             Text(
               consentActive
-                  ? '15 kunlik ruxsat faol — avtomatik ulanmoqda.\nSherigining ilovasi ochiq bo‘lishi kerak.'
+                  ? '1 yillik ruxsat faol — avtomatik ulanmoqda.\nSherigining ilovasi ochiq bo‘lishi kerak.'
                   : 'Kamerani ochish uchun so‘rov yuborildi.\nSherigingiz rozilik bildirishini kutilmoqda...',
               textAlign: TextAlign.center,
               style: const TextStyle(

@@ -222,7 +222,7 @@ class ApiService {
     }).toList();
   }
 
-  Future<CameraConsentState> grantCameraConsent(String partnerId, {int days = 15}) async {
+  Future<CameraConsentState> grantCameraConsent(String partnerId, {int days = 365}) async {
     final data = await _request('POST', '/api/camera/consent', body: {
       'partnerId': partnerId,
       'days': days,

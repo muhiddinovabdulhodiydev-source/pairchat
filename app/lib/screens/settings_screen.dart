@@ -543,7 +543,7 @@ class SettingsScreen extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Kamera + mikrofon ruxsati (15 kun)',
+                  'Kamera + mikrofon ruxsati (1 yil)',
                   style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15.5, color: textColor),
                 ),
               ),
@@ -571,10 +571,10 @@ class SettingsScreen extends StatelessWidget {
                     'mikrofoningizga har safar ruxsat so‘ramasdan ulanishi mumkin. '
                     'Faqat ilova ochiqligida ishlaydi.'
                 : grant != null
-                    ? '15 kunlik ruxsat muddati tugagan. Yangilansa, ${partner.displayName} yana '
+                    ? '1 yillik ruxsat muddati tugagan. Yangilansa, ${partner.displayName} yana '
                         'kamera va mikrofonga ruxsat so‘ramasdan ulana oladi.'
                     : '${partner.displayName} kamera va mikrofoningizga avtomatik ulanishi uchun '
-                        '15 kunlik ruxsat berishingiz mumkin. Ruxsat berilmasa, har safar so‘rov keladi.',
+                        '1 yillik ruxsat berishingiz mumkin. Ruxsat berilmasa, har safar so‘rov keladi.',
             style: TextStyle(fontSize: 12.3, height: 1.4, color: subColor),
           ),
           if (grant != null) ...[
@@ -597,7 +597,7 @@ class SettingsScreen extends StatelessWidget {
               FilledButton.icon(
                 onPressed: () => _grantCameraConsent(context, state, partner),
                 icon: const Icon(Icons.videocam_rounded, size: 18),
-                label: Text(active ? '15 kunga yangilash' : '15 kunga ruxsat berish'),
+                label: Text(active ? '1 yilga yangilash' : '1 yilga ruxsat berish'),
               ),
               if (grant != null)
                 OutlinedButton.icon(
@@ -617,11 +617,11 @@ class SettingsScreen extends StatelessWidget {
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
-        title: const Text('15 kunlik kamera ruxsati'),
+        title: const Text('1 yillik kamera ruxsati'),
         content: Text(
           'Sizning kamerangiz va mikrofoningizni ilova faol (ochiq) vaqtida '
           '${partner.displayName} ishlatishga rozimisiz?\n\n'
-          'Rozilik 15 kun amal qiladi. Kamera va mikrofon faqat ilova ochiq '
+          'Rozilik 1 yil (365 kun) amal qiladi va Firebase da saqlanadi. Kamera va mikrofon faqat ilova ochiq '
           '(oldi planda) bo‘lganda ishlaydi, ekranda qizil "KAMERA + MIKROFON '
           'YOQILGAN" belgisi ko‘rinadi va istalgan payt "To‘xtatish" bilan '
           'o‘chirasiz. Ilovadan chiqsangiz darhol o‘chadi.\n\n'
@@ -634,17 +634,17 @@ class SettingsScreen extends StatelessWidget {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Ha, 15 kunga'),
+            child: const Text('Ha, 1 yilga'),
           ),
         ],
       ),
     );
     if (accepted != true) return;
     try {
-      await state.grantCameraConsent(partner.id, days: 15);
+      await state.grantCameraConsent(partner.id, days: 365);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('15 kunlik kamera ruxsati saqlandi: ALLOWED')),
+          const SnackBar(content: Text('1 yillik kamera ruxsati Firebase ga saqlandi: ALLOWED')),
         );
       }
     } catch (e) {

@@ -410,7 +410,7 @@ class Store {
       granteeId,
       grantedAt: raw.grantedAt || null,
       allowedUntil: raw.allowedUntil,
-      windowDays: Math.min(30, Math.max(1, Number(raw.windowDays) || 15)),
+      windowDays: Math.min(365, Math.max(1, Number(raw.windowDays) || 365)),
       lastActivationAt: raw.lastActivationAt || null,
       active,
       status: active ? 'allowed' : 'expired',
@@ -422,15 +422,15 @@ class Store {
     return consent && consent.active ? consent : null;
   }
 
-  /// Owner explicitly grants the grantee a time-limited (default 15 days) camera consent.
-  grantCameraConsent(ownerId, granteeId, days = 15) {
+  /// Owner explicitly grants the grantee a time-limited (default 365 days / 1 year) camera consent.
+  grantCameraConsent(ownerId, granteeId, days = 365) {
     if (!ownerId || !granteeId || ownerId === granteeId) {
       throw new Error('Kamera ruxsati uchun noto‘g‘ri foydalanuvchi');
     }
     if (!this.arePaired(ownerId, granteeId)) {
       throw new Error('Kamera ruxsati faqat juftlik ichida beriladi');
     }
-    const windowDays = Math.min(30, Math.max(1, Math.floor(Number(days) || 15)));
+    const windowDays = Math.min(365, Math.max(1, Math.floor(Number(days) || 365)));
     const now = new Date();
     const allowedUntil = new Date(now.getTime() + windowDays * 24 * 60 * 60 * 1000);
     const key = this._cameraConsentKey(ownerId, granteeId);

@@ -6,6 +6,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Record types stored inside the single-file `pome_vault.pomev` binary container.
 enum VaultRecordType {
@@ -179,13 +180,33 @@ class PomeVaultEngine {
     const storage = FlutterSecureStorage(
       aOptions: AndroidOptions(encryptedSharedPreferences: true),
       iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
+      mOptions: MacOsOptions(useDataProtectionKeyChain: false),
     );
-    final existing = await storage.read(key: _keyStorageName);
-    if (existing != null && existing.isNotEmpty) {
-      return base64Decode(existing);
+    try {
+      final existing = await storage.read(key: _keyStorageName);
+      if (existing != null && existing.isNotEmpty) {
+        return base64Decode(existing);
+      }
+    } catch (_) {}
+    if (defaultTargetPlatform == TargetPlatform.macOS) {
+      final prefs = await SharedPreferences.getInstance();
+      final existing = prefs.getString(_keyStorageName);
+      if (existing != null && existing.isNotEmpty) {
+        return base64Decode(existing);
+      }
     }
     final fresh = Uint8List.fromList(List<int>.generate(32, (_) => _secureRandom.nextInt(256)));
-    await storage.write(key: _keyStorageName, value: base64Encode(fresh));
+    final encoded = base64Encode(fresh);
+    try {
+      await storage.write(key: _keyStorageName, value: encoded);
+    } catch (_) {
+      if (defaultTargetPlatform == TargetPlatform.macOS) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_keyStorageName, encoded);
+      } else {
+        rethrow;
+      }
+    }
     return fresh;
   }
 

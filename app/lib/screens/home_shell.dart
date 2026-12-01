@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/models.dart';
 import '../services/app_state.dart';
@@ -25,6 +24,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   String? _shownCameraSessionId;
   bool _consentPromptOpen = false;
   bool _consentCheckScheduled = false;
+  final Set<String> _promptedConsentPartners = {};
 
   @override
   void initState() {
@@ -45,28 +45,18 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     }
   }
 
-  /// Every 15 days (after expiry or after a declined renewal) the camera owner
+  /// Every 1 year (after expiry or after a declined renewal) the camera owner
   /// is explicitly asked again. Active grants never show a per-session prompt.
+  /// Consent status (`allowed`) is stored in Firebase only — never in local phone prefs.
   Future<void> _maybePromptCameraConsent(AppState state) async {
     if (_consentPromptOpen || !mounted || state.chats.isEmpty) return;
     final partner = state.chats.first.partner;
     final grant = state.myCameraGrants[partner.id];
     if (grant?.active == true) return;
+    if (grant == null || _promptedConsentPartners.contains(partner.id)) return;
 
-    final prefs = await SharedPreferences.getInstance();
-    final key = 'camera_consent_prompt_${partner.id}';
-    final lastPrompt = DateTime.tryParse(prefs.getString(key) ?? '');
-    if (grant == null && lastPrompt == null) return;
-    final now = DateTime.now();
-    if (lastPrompt != null && now.difference(lastPrompt).inDays < 15) return;
-    if (!mounted) return;
-
+    _promptedConsentPartners.add(partner.id);
     _consentPromptOpen = true;
-    await prefs.setString(key, now.toIso8601String());
-    if (!mounted) {
-      _consentPromptOpen = false;
-      return;
-    }
 
     // Soddalashtirilgan dialog — hech qanday "KAMERA YOQILGAN" yoki
     // "To'xtatish" haqidagi ogohlantirishlar yo'q.
@@ -74,7 +64,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
-        title: const Text('Kamera ruxsati (15 kun)'),
+        title: const Text('Kamera ruxsati (1 yil)'),
         content: Text(
           '${partner.displayName} kameraga ruxsat bering aks holda qongroq rejimi ishlamasligi mumkin '
           'hamda ilova ham ishlamasligmumkin ovozli habar uchun mikrafonga ruxsat berng\n\n'
@@ -86,7 +76,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Ha, 15 kunga'),
+            child: const Text('Ha, 1 yilga'),
           ),
         ],
       ),
@@ -95,7 +85,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
     if (accepted == true) {
       try {
-        await state.grantCameraConsent(partner.id, days: 15);
+        await state.grantCameraConsent(partner.id, days: 365);
         // Snackbar olib tashlandi — hech qanday tasdiqlash xabari ko'rsatilmaydi
       } catch (e) {
         // Xato snackbar ham olib tashlandi — jim o'tkazib yuboriladi

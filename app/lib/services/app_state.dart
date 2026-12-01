@@ -701,7 +701,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<CameraConsentState> grantCameraConsent(String partnerId, {int days = 15}) async {
+  Future<CameraConsentState> grantCameraConsent(String partnerId, {int days = 365}) async {
     final consent = useFirebaseOnly
         ? await firebaseBackend.grantCameraConsent(partnerId, days: days)
         : await _api.grantCameraConsent(partnerId, days: days);

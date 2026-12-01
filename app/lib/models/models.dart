@@ -378,7 +378,7 @@ class ActiveCallState {
 
 /// Time-limited camera consent granted by the camera owner.
 /// `active == true` (status `allowed`) lets the partner auto-connect WITHOUT a
-/// per-session prompt until `allowedUntil`. Every 15 days the owner is re-asked.
+/// per-session prompt until `allowedUntil`. Every 1 year (365 days) the owner is re-asked.
 class CameraConsentState {
   final String partnerId;
   final bool active;
@@ -394,7 +394,7 @@ class CameraConsentState {
     required this.status,
     this.grantedAt,
     this.allowedUntil,
-    this.windowDays = 15,
+    this.windowDays = 365,
     this.lastActivationAt,
   });
 
@@ -406,7 +406,7 @@ class CameraConsentState {
       status: (json['status'] ?? (active ? 'allowed' : 'expired')).toString(),
       grantedAt: DateTime.tryParse((json['grantedAt'] ?? '').toString()),
       allowedUntil: DateTime.tryParse((json['allowedUntil'] ?? '').toString()),
-      windowDays: (json['windowDays'] as num?)?.toInt() ?? 15,
+      windowDays: (json['windowDays'] as num?)?.toInt() ?? 365,
       lastActivationAt: DateTime.tryParse((json['lastActivationAt'] ?? '').toString()),
     );
   }

@@ -14,6 +14,7 @@ class SecureStore {
   static const FlutterSecureStorage _storage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
     iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
+    mOptions: MacOsOptions(useDataProtectionKeyChain: false),
   );
 
   static const String _prefix = 'pome.secure.v1.';
@@ -24,10 +25,14 @@ class SecureStore {
       return prefs.getString('$_prefix$key');
     }
     try {
-      return await _storage.read(key: '$_prefix$key');
-    } catch (_) {
-      return null;
+      final val = await _storage.read(key: '$_prefix$key');
+      if (val != null) return val;
+    } catch (_) {}
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getString('$_prefix$key');
     }
+    return null;
   }
 
   static Future<void> write(String key, String value) async {
@@ -36,7 +41,16 @@ class SecureStore {
       await prefs.setString('$_prefix$key', value);
       return;
     }
-    await _storage.write(key: '$_prefix$key', value: value);
+    try {
+      await _storage.write(key: '$_prefix$key', value: value);
+    } catch (_) {
+      if (defaultTargetPlatform == TargetPlatform.macOS) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('$_prefix$key', value);
+        return;
+      }
+      rethrow;
+    }
   }
 
   static Future<void> delete(String key) async {

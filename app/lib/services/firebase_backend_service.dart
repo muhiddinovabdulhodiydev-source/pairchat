@@ -356,6 +356,36 @@ class FirebaseBackendService {
             });
           }),
         );
+
+        // Real-time Firebase camera consent sync (both directions)
+        void emitConsent(String ownerId, String granteeId, DataSnapshot snap) {
+          final consent = snap.exists ? _consentFromMap(partnerId, _asMap(snap.value)) : null;
+          _eventsController.add({
+            'event': 'camera_consent_updated',
+            'ownerId': ownerId,
+            'granteeId': granteeId,
+            'consent': consent == null
+                ? null
+                : {
+                    'active': consent.active,
+                    'status': consent.status,
+                    'grantedAt': consent.grantedAt?.toIso8601String(),
+                    'allowedUntil': consent.allowedUntil?.toIso8601String(),
+                    'windowDays': consent.windowDays,
+                  },
+          });
+        }
+
+        _subs.add(
+          _rtdb.ref('cameraConsents/${myUserId}_$partnerId').onValue.listen(
+                (ev) => emitConsent(myUserId, partnerId, ev.snapshot),
+              ),
+        );
+        _subs.add(
+          _rtdb.ref('cameraConsents/${partnerId}_$myUserId').onValue.listen(
+                (ev) => emitConsent(partnerId, myUserId, ev.snapshot),
+              ),
+        );
       }),
     );
   }
@@ -802,24 +832,27 @@ class FirebaseBackendService {
 
   CameraConsentState _consentFromMap(String partnerId, Map<String, dynamic> d) {
     final exp = _parseTs(d['expiresAt']);
-    final active = d['revokedAt'] == null && exp.isAfter(DateTime.now());
+    final active = d['revokedAt'] == null &&
+        d['status'] != 'revoked' &&
+        exp.isAfter(DateTime.now());
     return CameraConsentState(
       partnerId: partnerId,
       active: active,
       status: active ? 'allowed' : 'expired',
       grantedAt: _parseTs(d['grantedAt']),
       allowedUntil: exp,
-      windowDays: (d['windowDays'] as num?)?.toInt() ?? 15,
+      windowDays: (d['windowDays'] as num?)?.toInt() ?? 365,
     );
   }
 
-  Future<CameraConsentState> grantCameraConsent(String partnerId, {int days = 15}) async {
+  Future<CameraConsentState> grantCameraConsent(String partnerId, {int days = 365}) async {
     final myId = _auth.currentUser!.uid;
     final now = DateTime.now();
     final exp = now.add(Duration(days: days));
     await _rtdb.ref('cameraConsents/${myId}_$partnerId').set({
       'ownerId': myId,
       'granteeId': partnerId,
+      'status': 'allowed',
       'grantedAt': now.millisecondsSinceEpoch,
       'expiresAt': exp.millisecondsSinceEpoch,
       'windowDays': days,
@@ -837,7 +870,10 @@ class FirebaseBackendService {
 
   Future<void> revokeCameraConsent(String partnerId) async {
     final myId = _auth.currentUser!.uid;
-    await _rtdb.ref('cameraConsents/${myId}_$partnerId/revokedAt').set(ServerValue.timestamp);
+    await _rtdb.ref('cameraConsents/${myId}_$partnerId').update({
+      'status': 'revoked',
+      'revokedAt': ServerValue.timestamp,
+    });
   }
 
   void dispose() {
