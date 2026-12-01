@@ -134,33 +134,52 @@ class _LoginScreenState extends State<LoginScreen> {
           onSubmitted: (_) => _submit(),
         ),
         const SizedBox(height: 8),
-        Align(
-          alignment: Alignment.centerRight,
-          child: TextButton.icon(
-            onPressed: () => setState(() => _showServerField = !_showServerField),
-            icon: Icon(
-              apple ? CupertinoIcons.globe : Icons.dns_outlined,
-              size: 16,
-              color: apple ? const Color(0xFF64D2FF) : Theme.of(context).colorScheme.primary,
+        Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            ChoiceChip(
+              label: const Text('Firebase (Serversiz • E2E)', style: TextStyle(fontSize: 12)),
+              selected: state.useFirebaseOnly,
+              onSelected: (_) => state.setUseFirebaseOnly(true),
             ),
-            label: Text(
-              _showServerField ? 'Server manzilini yashirish' : 'Server manzili',
-              style: TextStyle(
-                fontSize: 12.5,
+            ChoiceChip(
+              label: const Text('Maxsus Server', style: TextStyle(fontSize: 12)),
+              selected: !state.useFirebaseOnly,
+              onSelected: (_) => state.setUseFirebaseOnly(false),
+            ),
+          ],
+        ),
+        if (!state.useFirebaseOnly) ...[
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: () => setState(() => _showServerField = !_showServerField),
+              icon: Icon(
+                apple ? CupertinoIcons.globe : Icons.dns_outlined,
+                size: 16,
                 color: apple ? const Color(0xFF64D2FF) : Theme.of(context).colorScheme.primary,
+              ),
+              label: Text(
+                _showServerField ? 'Server manzilini yashirish' : 'Server manzili',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: apple ? const Color(0xFF64D2FF) : Theme.of(context).colorScheme.primary,
+                ),
               ),
             ),
           ),
-        ),
-        if (_showServerField) ...[
-          _buildField(
-            apple: apple,
-            controller: _serverCtrl,
-            label: 'Backend Server URL',
-            hint: 'http://192.168.1.10:8080',
-            icon: apple ? CupertinoIcons.link : Icons.http,
-          ),
-          const SizedBox(height: 12),
+          if (_showServerField) ...[
+            _buildField(
+              apple: apple,
+              controller: _serverCtrl,
+              label: 'Backend Server URL',
+              hint: 'http://192.168.1.10:8080',
+              icon: apple ? CupertinoIcons.link : Icons.http,
+            ),
+            const SizedBox(height: 12),
+          ],
         ],
         const SizedBox(height: 10),
         SizedBox(

@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "859828804946",
+    "firebase_url": "https://pochat-2cda4-default-rtdb.firebaseio.com",
+    "project_id": "pochat-2cda4",
+    "storage_bucket": "pochat-2cda4.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:859828804946:android:e45d90b905fbe8bbd3ae8b",
+        "android_client_info": {
+          "package_name": "me.po.pair_chat"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAcwQdihpZGlHSYDTSSC6gbijDy-KrM91o"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

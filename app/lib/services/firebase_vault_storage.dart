@@ -7,6 +7,8 @@ import 'package:cryptography/cryptography.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 
+import '../firebase_options.dart';
+
 /// End-to-End Pair Cloud Cipher (`POMEB1`):
 /// Encrypts every photo & voice note BEFORE uploading to Firebase Storage so that
 /// files inside Firebase Storage are unreadable opaque `.pomeb` binary blobs.
@@ -97,7 +99,9 @@ class FirebaseVaultStorage {
     if (_nativeReady) return;
     try {
       if (Firebase.apps.isEmpty) {
-        await Firebase.initializeApp();
+        await Firebase.initializeApp(
+          options: DefaultFirebaseOptions.currentPlatform,
+        );
       }
       _nativeBucket = FirebaseStorage.instance.bucket;
       _nativeReady = true;

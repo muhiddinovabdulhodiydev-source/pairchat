@@ -5,11 +5,13 @@ import 'package:camera/camera.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 
 import '../models/models.dart';
 import '../services/app_state.dart';
+import '../services/webrtc_call_service.dart';
 import '../theme/liquid_glass_theme.dart';
 
 /// Standard, fully transparent mutual Video / Audio Call screen.
@@ -54,14 +56,42 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
   bool _startingVideo = false;
   String? _cameraError;
 
+  // 100% Firebase mode -> End-to-End Encrypted WebRTC (DTLS-SRTP + POMEB1 signaling, zero relay latency)
+  WebRtcCallService? _webrtc;
+  bool _useWebRtc = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _accepted = !widget.isIncoming;
     _cameraOn = widget.isVideo;
-    if (!widget.isIncoming) {
-      final state = context.read<AppState>();
+    final state = context.read<AppState>();
+    _useWebRtc = state.useFirebaseOnly;
+    if (_useWebRtc) {
+      _webrtc = WebRtcCallService()
+        ..addListener(() {
+          if (mounted) setState(() {});
+        })
+        ..onRemoteEnded = () {
+          if (mounted) {
+            state.clearActiveCall();
+            Navigator.of(context).pop();
+          }
+        };
+      if (!widget.isIncoming && state.currentUser != null) {
+        state.startCall(widget.partner.id, callId: widget.callId, video: widget.isVideo);
+        unawaited(
+          _webrtc!.startOutgoingCall(
+            callId: widget.callId,
+            myUserId: state.currentUser!.id,
+            myDisplayName: state.currentUser!.displayName,
+            partnerId: widget.partner.id,
+            video: widget.isVideo,
+          ),
+        );
+      }
+    } else if (!widget.isIncoming) {
       state.startCall(widget.partner.id, callId: widget.callId, video: widget.isVideo);
     }
   }
@@ -71,6 +101,7 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     _frameTimer?.cancel();
+    _webrtc?.dispose();
     final ctrl = _cameraController;
     _cameraController = null;
     if (ctrl != null) {
@@ -105,23 +136,38 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
   }
 
   void _acceptIncoming() {
-    context.read<AppState>().acceptIncomingCall(
-          partnerId: widget.partner.id,
-          callId: widget.callId,
-          video: widget.isVideo,
-        );
+    final state = context.read<AppState>();
+    state.acceptIncomingCall(
+      partnerId: widget.partner.id,
+      callId: widget.callId,
+      video: widget.isVideo,
+    );
     setState(() {
       _accepted = true;
       _cameraOn = widget.isVideo;
     });
     _startCallTimer();
-    _maybeStartVideo();
+    if (_useWebRtc && _webrtc != null && state.currentUser != null) {
+      unawaited(
+        _webrtc!.answerIncomingCall(
+          callId: widget.callId,
+          myUserId: state.currentUser!.id,
+          partnerId: widget.partner.id,
+          video: widget.isVideo,
+        ),
+      );
+    } else {
+      _maybeStartVideo();
+    }
   }
 
   Future<void> _declineOrEnd() async {
     final state = context.read<AppState>();
     _frameTimer?.cancel();
     await _disposeCamera();
+    if (_useWebRtc && _webrtc != null) {
+      await _webrtc!.hangUp(status: (!_accepted && widget.isIncoming) ? 'declined' : 'ended');
+    }
     if (!_accepted && widget.isIncoming) {
       state.declineIncomingCall(partnerId: widget.partner.id, callId: widget.callId);
     } else {
@@ -251,6 +297,10 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
       _cameraOn = !_cameraOn;
       if (_cameraOn) _cameraError = null;
     });
+    if (_useWebRtc && _webrtc != null) {
+      _webrtc!.setCameraEnabled(_cameraOn);
+      return;
+    }
     if (_cameraOn) {
       await _maybeStartVideo();
     } else {
@@ -259,6 +309,10 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _switchCamera() async {
+    if (_useWebRtc && _webrtc != null) {
+      await _webrtc!.switchCamera();
+      return;
+    }
     if (_cameras.length < 2 || !_cameraOn) return;
     _initializingCamera = true;
     await _disposeCamera();
@@ -295,7 +349,9 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
     final callState = state.activeCall;
-    final isConnected = callState?.status == 'connected';
+    final isConnected = _useWebRtc
+        ? (_webrtc?.isConnected == true || callState?.status == 'connected')
+        : (callState?.status == 'connected');
 
     if (callState != null &&
         callState.callId == widget.callId &&
@@ -303,7 +359,8 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
         _timer == null) {
       _startCallTimer();
     }
-    if (isConnected &&
+    if (!_useWebRtc &&
+        isConnected &&
         widget.isVideo &&
         _cameraOn &&
         _frameTimer == null &&
@@ -397,6 +454,57 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildVideoArea(ActiveCallState? call) {
+    if (_useWebRtc && _webrtc != null) {
+      final rtc = _webrtc!;
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(26),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Container(color: const Color(0xFF150A16)),
+            if (rtc.hasRemoteVideo)
+              RTCVideoView(rtc.remoteRenderer, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover)
+            else if (rtc.hasLocalVideo)
+              RTCVideoView(rtc.localRenderer, mirror: rtc.isFrontCamera, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover),
+            if (rtc.hasLocalVideo && rtc.hasRemoteVideo)
+              Positioned(
+                top: 12,
+                right: 12,
+                child: Container(
+                  width: 96,
+                  height: 132,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: Colors.white.withValues(alpha: 0.55), width: 1.2),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: RTCVideoView(
+                    rtc.localRenderer,
+                    mirror: rtc.isFrontCamera,
+                    objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                  ),
+                ),
+              ),
+            Positioned(
+              left: 12,
+              bottom: 12,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.black54,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  '${rtc.connectionStateLabel} • ${_formatDuration(_elapsedSec)}',
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 11.5),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     final partnerFrame = _partnerVideoFresh(call) ? call?.latestPartnerFrameBytes : null;
     final localReady = _cameraOn && _cameraController?.value.isInitialized == true;
 
@@ -602,7 +710,10 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
           icon: _micOn ? Icons.mic_rounded : Icons.mic_off_rounded,
           label: _micOn ? 'Mikrofon' : 'O‘chiq',
           color: _micOn ? Colors.white24 : Colors.orangeAccent,
-          onTap: () => setState(() => _micOn = !_micOn),
+          onTap: () {
+            setState(() => _micOn = !_micOn);
+            if (_useWebRtc) _webrtc?.setMicEnabled(_micOn);
+          },
         ),
         if (widget.isVideo) ...[
           _circleAction(
@@ -611,7 +722,7 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
             color: _cameraOn ? Colors.white24 : Colors.orangeAccent,
             onTap: _toggleCamera,
           ),
-          if (isConnected && _cameraOn && _cameras.length > 1)
+          if (isConnected && _cameraOn && (_useWebRtc || _cameras.length > 1))
             _circleAction(
               icon: Icons.cameraswitch_rounded,
               label: 'Almashtirish',

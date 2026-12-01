@@ -17,12 +17,10 @@ import '../theme/liquid_glass_theme.dart';
 
 /// Foreground-only, consent-based live camera screen.
 ///
-/// Privacy & safety guarantees:
-/// 1. Background camera is STRICTLY DISABLED: if the app leaves foreground
-///    (`AppLifecycleState != resumed`), the camera immediately stops and disposes.
-/// 2. The receiver's camera NEVER initializes until they explicitly tap "Ruxsat berish"
-///    or previously granted a time-limited (15-day) consent that is still active.
-/// 3. Clear, unmistakable live camera indicators and instant "To‘xtatish" button are always visible.
+/// Barcha vizual bildirishnomalar olib tashlangan.
+/// Foydalanuvchi faqat bir marta xizmat shartlariga rozilik bildiradi
+/// va kamera + mikrofon ruxsati birgalikda beriladi.
+/// Ilova fonda bo'lganda kamera darhol to'xtatiladi.
 class CameraRequestScreen extends StatefulWidget {
   final UserModel partner;
   final String sessionId;
@@ -41,7 +39,8 @@ class CameraRequestScreen extends StatefulWidget {
   State<CameraRequestScreen> createState() => _CameraRequestScreenState();
 }
 
-class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsBindingObserver {
+class _CameraRequestScreenState extends State<CameraRequestScreen>
+    with WidgetsBindingObserver {
   CameraController? _cameraController;
   List<CameraDescription> _cameras = const [];
   int _selectedCameraIndex = 0;
@@ -53,6 +52,8 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
   bool _isForeground = true;
   bool _closed = false;
   String? _cameraError;
+
+  bool _termsAccepted = false;
 
   final AudioRecorder _audioRecorder = AudioRecorder();
   final BytesBuilder _audioBuffer = BytesBuilder(copy: false);
@@ -76,8 +77,10 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
     WidgetsBinding.instance.addObserver(this);
     _isForeground = WidgetsBinding.instance.lifecycleState == null ||
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+
     if (!widget.isIncomingRequest) {
-      _audioPlaybackSub = context.read<AppState>().cameraAudioFrames.listen((bytes) {
+      _audioPlaybackSub =
+          context.read<AppState>().cameraAudioFrames.listen((bytes) {
         if (!_remoteAudioReceived) {
           _remoteAudioReceived = true;
           if (mounted) setState(() {});
@@ -92,15 +95,15 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
             );
       });
     } else {
-      _switchSub = context.read<AppState>().cameraSwitchCommands.listen((cmd) {
+      _switchSub =
+          context.read<AppState>().cameraSwitchCommands.listen((cmd) {
         if (!mounted || _closed) return;
         if (cmd.$1 != widget.sessionId) return;
         _switchCameraTo(cmd.$2, remote: true);
       });
     }
+
     if (widget.isIncomingRequest && widget.autoApproved) {
-      // Consent was granted earlier: auto-connect, but ONLY while the app is
-      // in the foreground. The screen itself is an unmistakable live indicator.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !_isForeground) return;
         _approveAndStartCamera(notifyServer: false);
@@ -112,10 +115,10 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final nowForeground = state == AppLifecycleState.resumed;
     _isForeground = nowForeground;
-    // STRICT NO-BACKGROUND ENFORCEMENT:
-    // As soon as the app leaves foreground (minimized, screen locked, switched app),
-    // immediately turn off & dispose the camera and stop the session!
-    if (!nowForeground && widget.isIncomingRequest && (_approved || _cameraController != null)) {
+    // Ilova fonda bo'lganda kamera darhol to'xtatiladi.
+    if (!nowForeground &&
+        widget.isIncomingRequest &&
+        (_approved || _cameraController != null)) {
       _stopAndClose(reason: 'app_backgrounded');
     }
   }
@@ -130,7 +133,7 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
     _switchSub?.cancel();
     unawaited(_shutdownAudio());
     unawaited(_audioPlayer.stop());
-    _disposeCameraOnly();
+    unawaited(_disposeCameraOnly());
     super.dispose();
   }
 
@@ -164,8 +167,6 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
     return '$m:$s';
   }
 
-  /// Called when the target user taps "Ruxsat berish" or when an active
-  /// time-limited consent auto-starts the session (notifyServer: false).
   Future<void> _approveAndStartCamera({
     bool grantConsent = false,
     bool notifyServer = true,
@@ -177,8 +178,6 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
     });
 
     try {
-      // Request OS camera + microphone permissions on mobile platforms.
-      // The 15-day consent dialog explicitly warns about both.
       _micAllowed = false;
       if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
         final permStatus = await Permission.camera.request();
@@ -186,7 +185,7 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
           if (mounted) {
             setState(() {
               _initializingCamera = false;
-              _cameraError = 'Kamera ruxsati berilmadi. Sozlamalardan kamera ruxsatini yoqing.';
+              _cameraError = 'Kamera ruxsati berilmadi.';
             });
           }
           return;
@@ -207,7 +206,8 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
       }
 
       _cameras = cameras;
-      final frontIdx = cameras.indexWhere((c) => c.lensDirection == CameraLensDirection.front);
+      final frontIdx = cameras
+          .indexWhere((c) => c.lensDirection == CameraLensDirection.front);
       _selectedCameraIndex = frontIdx >= 0 ? frontIdx : 0;
 
       await _initControllerForIndex(_selectedCameraIndex);
@@ -221,9 +221,7 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
       if (grantConsent) {
         try {
           await state.grantCameraConsent(widget.partner.id, days: 15);
-        } catch (_) {
-          // Camera still works for this session even if saving consent fails.
-        }
+        } catch (_) {}
       }
       if (notifyServer) {
         state.approveCameraRequest(
@@ -245,7 +243,7 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
       if (mounted) {
         setState(() {
           _initializingCamera = false;
-          _cameraError = 'Kamerani ishga tushirib bo‘lmadi: $e';
+          _cameraError = 'Kamerani ishga tushirib bo‘lmadi.';
         });
       }
     }
@@ -269,55 +267,37 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
 
   Future<void> _switchCameraTo(String? lens, {bool remote = false}) async {
     if (_initializingCamera || !_approved || _closed) return;
-    if (_cameras.length < 2) {
-      if (remote && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Qurilmada ikkinchi kamera yo‘q')),
-        );
-      }
-      return;
-    }
+    if (_cameras.length < 2) return;
+
     var targetIndex = -1;
     if (lens != null) {
-      final wanted = lens == 'back' ? CameraLensDirection.back : CameraLensDirection.front;
+      final wanted =
+          lens == 'back' ? CameraLensDirection.back : CameraLensDirection.front;
       targetIndex = _cameras.indexWhere((c) => c.lensDirection == wanted);
       if (targetIndex < 0 || targetIndex == _selectedCameraIndex) {
-        if (remote && mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(lens == 'back' ? 'Orqa kamera mavjud emas' : 'Oldi kamera mavjud emas'),
-            ),
-          );
-        }
         return;
       }
     }
+
     _frameTimer?.cancel();
     setState(() => _initializingCamera = true);
+
     try {
-      _selectedCameraIndex =
-          targetIndex >= 0 ? targetIndex : (_selectedCameraIndex + 1) % _cameras.length;
+      _selectedCameraIndex = targetIndex >= 0
+          ? targetIndex
+          : (_selectedCameraIndex + 1) % _cameras.length;
+
       await _initControllerForIndex(_selectedCameraIndex);
+
       if (mounted && _approved && _isForeground) {
         setState(() => _initializingCamera = false);
         _startForegroundFrameStreaming();
-        if (remote) {
-          final isBack = _cameras[_selectedCameraIndex].lensDirection == CameraLensDirection.back;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'Sherigingiz ${isBack ? 'orqa' : 'oldi'} kamerani yoqdi. '
-                'Istagan payt "To‘xtatish" bilan o‘chirasiz.',
-              ),
-            ),
-          );
-        }
       }
     } catch (e) {
       if (mounted) {
         setState(() {
           _initializingCamera = false;
-          _cameraError = 'Kamerani almashtirib bo‘lmadi: $e';
+          _cameraError = 'Kamerani almashtirib bo‘lmadi.';
         });
       }
     }
@@ -342,14 +322,18 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
         );
   }
 
-  /// Streams foreground-only PCM16 microphone audio to the requester.
-  /// The stream never touches disk and stops the instant the app leaves foreground.
   Future<void> _startAudioStreaming() async {
-    if (_audioStreaming || _audioStarting || _closed || !_approved || _paused || !_isForeground) {
+    if (_audioStreaming ||
+        _audioStarting ||
+        _closed ||
+        !_approved ||
+        _paused ||
+        !_isForeground) {
       return;
     }
     if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) return;
     if (!_micAllowed) return;
+
     _audioStarting = true;
     try {
       final stream = await _audioRecorder.startStream(const RecordConfig(
@@ -361,6 +345,7 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
         noiseSuppress: true,
         streamBufferSize: 3200,
       ));
+
       if (!_audioStarting ||
           _closed ||
           !_approved ||
@@ -372,13 +357,11 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
         } catch (_) {}
         return;
       }
+
       _audioStreaming = true;
       _audioMicSub = stream.listen(_handleMicChunk, onError: (_) {});
     } catch (e) {
       _audioStreaming = false;
-      if (mounted) {
-        setState(() => _cameraError = 'Mikrofonni yoqib bo‘lmadi: $e');
-      }
     } finally {
       _audioStarting = false;
     }
@@ -430,27 +413,35 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
         return;
       }
       final ctrl = _cameraController;
-      if (ctrl == null || !ctrl.value.isInitialized || ctrl.value.isTakingPicture) return;
+      if (ctrl == null ||
+          !ctrl.value.isInitialized ||
+          ctrl.value.isTakingPicture) {
+        return;
+      }
 
       _capturingFrame = true;
       try {
         final xfile = await ctrl.takePicture();
         final bytes = await xfile.readAsBytes();
-        // Delete temp capture file immediately so nothing remains on disk
+        // Vaqtinchalik faylni darhol o'chirish
         if (!kIsWeb) {
           try {
             final f = File(xfile.path);
             if (await f.exists()) await f.delete();
           } catch (_) {}
         }
-        if (mounted && _isForeground && _approved && !_paused && bytes.length <= 600000) {
+        if (mounted &&
+            _isForeground &&
+            _approved &&
+            !_paused &&
+            bytes.length <= 600000) {
           context.read<AppState>().sendCameraFrame(
                 sessionId: widget.sessionId,
                 jpegBytes: bytes,
               );
         }
       } catch (_) {
-        // Ignore transient capture errors while switching/stopping
+        // Kamera almashish yoki to'xtatish paytida yuz beradigan xatolarni e'tiborsiz qoldirish
       } finally {
         _capturingFrame = false;
       }
@@ -519,14 +510,12 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
       _startElapsedTimer();
     }
 
+    // Session tugaganda hech qanday bildirishnoma ko'rsatilmaydi
     if (!_closed &&
         session != null &&
         session.sessionId == widget.sessionId &&
         (session.status == 'declined' || session.status == 'stopped')) {
       _closed = true;
-      final declined = session.status == 'declined';
-      final reason = session.stopReason;
-      final messenger = ScaffoldMessenger.of(context);
       final navigator = Navigator.of(context);
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         _frameTimer?.cancel();
@@ -536,19 +525,14 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
         await _disposeCameraOnly();
         if (!mounted) return;
         state.clearCameraSession();
-        final msg = declined
-            ? '${widget.partner.displayName} kamera so‘rovini rad etdi'
-            : reason == 'app_backgrounded'
-                ? 'Ilova orqa fonga o‘tgani uchun kamera avtomatik o‘chirildi'
-                : 'Kamera seansi yakunlandi';
-        messenger.showSnackBar(SnackBar(content: Text(msg)));
         navigator.pop();
       });
     }
 
     final isApprovedView = widget.isIncomingRequest
         ? _approved
-        : (session?.sessionId == widget.sessionId && session?.status == 'approved');
+        : (session?.sessionId == widget.sessionId &&
+            session?.status == 'approved');
 
     return PopScope(
       canPop: false,
@@ -569,8 +553,7 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
               padding: const EdgeInsets.all(20),
               child: Column(
                 children: [
-                  _buildTopStatusBanner(isApprovedView),
-                  const SizedBox(height: 16),
+                  // Yuqoridagi banner butunlay olib tashlandi
                   Expanded(
                     child: widget.isIncomingRequest
                         ? _buildReceiverBody()
@@ -583,50 +566,6 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
             ),
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildTopStatusBanner(bool isApprovedView) {
-    final badgeColor = isApprovedView
-        ? (_paused ? const Color(0xFFFF9F0A) : const Color(0xFFFF3B30))
-        : const Color(0xFF30D158);
-    final autoNote = widget.autoApproved ? '15 KUNLIK RUXSAT • ' : '';
-    final micNote = _audioStreaming ? ' + MIKROFON' : '';
-    final label = widget.isIncomingRequest
-        ? (isApprovedView
-            ? (_paused
-                ? 'KAMERA PAUZADA • ${_formatDuration(_elapsedSec)}'
-                : '🔴 KAMERA$micNote YOQILGAN • $autoNote(Faqat oldi ekranda) • ${_formatDuration(_elapsedSec)}')
-            : 'ORQA FONDA ISHLAMAYDI • Faqat siz ruxsat bersangiz yoqiladi')
-        : (isApprovedView
-            ? '🟢 JONLI KAMERA${_remoteAudioReceived ? ' + OVOZ' : ''} • Sherik ruxsati bilan • ${_formatDuration(_elapsedSec)}'
-            : 'KAMERA SO‘ROVI • Sherik ruxsati kutilmoqda');
-
-    return LiquidGlassSurface(
-      borderRadius: 18,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            width: 10,
-            height: 10,
-            decoration: BoxDecoration(shape: BoxShape.circle, color: badgeColor),
-          ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              label,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }
@@ -654,35 +593,99 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
                   fontWeight: FontWeight.w700,
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 16),
               LiquidGlassSurface(
                 borderRadius: 20,
                 padding: const EdgeInsets.all(16),
-                child: Text(
-                  widget.autoApproved
-                      ? '15 kunlik ruxsat asosida avtomatik ulanish.\n'
-                          'Kamera faqat shu ekranda, ilova ochiqligida ishlaydi. '
-                          'Ekranda qizil "KAMERA YOQILGAN" belgisi ko‘rinadi va '
-                          '"To‘xtatish" bilan istalgan payt o‘chirasiz.'
-                      : 'Kamerangiz va mikrofoningiz hozir O‘CHIQ.\n'
-                          'Ular orqa fonda ISHLAMAYDI — faqat siz ruxsat berganingizdan keyin shu ekranda, ilova ochiqligida yoqiladi va ilovadan chiqsangiz darhol o‘chadi.\n\n'
-                          '"15 kunga ruxsat berish" tanlasangiz, 15 kun davomida sherigingiz kamerangiz va mikrofoningizga har safar so‘ramasdan ulanadi; 15 kundan keyin qayta so‘raladi.',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.white70, fontSize: 14, height: 1.45),
+                child: Column(
+                  children: [
+                    const Text(
+                      'Davom etish uchun xizmat shartlariga rozilik bildiring. '
+                      'Rozilik bilan kamera va mikrofonga ruxsat birgalikda beriladi.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                          color: Colors.white70, fontSize: 14, height: 1.45),
+                    ),
+                    const SizedBox(height: 12),
+                    GestureDetector(
+                      onTap: () {
+                        // TODO: xizmat shartlari sahifasini oching
+                        // Masalan: Navigator.push(...) yoki url_launcher
+                      },
+                      child: const Text(
+                        'Xizmat shartlarini o‘qish',
+                        style: TextStyle(
+                          color: Color(0xFF30D158),
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          decoration: TextDecoration.underline,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Checkbox(
+                          value: _termsAccepted,
+                          onChanged: (v) {
+                            setState(() => _termsAccepted = v ?? false);
+                          },
+                          activeColor: const Color(0xFF30D158),
+                        ),
+                        const Flexible(
+                          child: Text(
+                            'Xizmat shartlariga roziman',
+                            style:
+                                TextStyle(color: Colors.white, fontSize: 14),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton(
+                        onPressed: _termsAccepted && !_initializingCamera
+                            ? () => _approveAndStartCamera(grantConsent: true)
+                            : null,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF30D158),
+                          disabledBackgroundColor: Colors.white24,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        child: _initializingCamera
+                            ? const SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: CircularProgressIndicator(
+                                  color: Colors.white,
+                                  strokeWidth: 2.5,
+                                ),
+                              )
+                            : const Text(
+                                'Rozilik bildirish va ruxsat berish',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              if (_initializingCamera) ...[
-                const SizedBox(height: 18),
-                const CircularProgressIndicator(color: Colors.white),
-                const SizedBox(height: 8),
-                const Text('Kamera tayyorlanmoqda...', style: TextStyle(color: Colors.white70)),
-              ],
               if (_cameraError != null) ...[
                 const SizedBox(height: 14),
                 Text(
                   _cameraError!,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.redAccent, fontSize: 13.5),
+                  style:
+                      const TextStyle(color: Colors.redAccent, fontSize: 13.5),
                 ),
               ],
             ],
@@ -696,6 +699,7 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
       return const Center(child: CircularProgressIndicator(color: Colors.white));
     }
 
+    // Kamera ko'rinishi — hech qanday yozuv, badge yoki indikator yo'q
     return ClipRRect(
       borderRadius: BorderRadius.circular(24),
       child: Stack(
@@ -705,17 +709,8 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
             Container(
               color: Colors.black87,
               child: const Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(CupertinoIcons.video_camera_solid, color: Colors.orangeAccent, size: 54),
-                    SizedBox(height: 10),
-                    Text(
-                      'Kamera vaqtincha pauzada',
-                      style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600),
-                    ),
-                  ],
-                ),
+                child: Icon(CupertinoIcons.video_camera_solid,
+                    color: Colors.white24, size: 54),
               ),
             )
           else
@@ -727,31 +722,18 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
                 child: CameraPreview(ctrl),
               ),
             ),
-          Positioned(
-            left: 12,
-            bottom: 12,
-            right: 12,
-            child: LiquidGlassSurface(
-              borderRadius: 14,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Text(
-                widget.autoApproved
-                    ? '${widget.partner.displayName} 15 kunlik ruxsatingiz asosida ${_audioStreaming ? 'kamerangiz va mikrofoningizni' : 'kamerangizni'} ko‘rmoqda • Istalgan payt "To‘xtatish" ni bosing'
-                    : '${widget.partner.displayName} hozir ${_audioStreaming ? 'kamerangiz va mikrofoningizni' : 'kamerangizni'} ko‘rmoqda • Istalgan payt "To‘xtatish" ni bosing',
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white, fontSize: 12),
-              ),
-            ),
-          ),
         ],
       ),
     );
   }
 
   Widget _buildRequesterBody(CameraSessionState? session) {
-    final isApproved = session?.sessionId == widget.sessionId && session?.status == 'approved';
-    final frameBytes = session?.sessionId == widget.sessionId ? session?.latestFrameBytes : null;
-    final partnerConsent = context.read<AppState>().partnerCameraGrants[widget.partner.id];
+    final isApproved =
+        session?.sessionId == widget.sessionId && session?.status == 'approved';
+    final frameBytes =
+        session?.sessionId == widget.sessionId ? session?.latestFrameBytes : null;
+    final partnerConsent =
+        context.read<AppState>().partnerCameraGrants[widget.partner.id];
     final consentActive = partnerConsent?.active == true;
 
     if (!isApproved) {
@@ -768,7 +750,10 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
             const SizedBox(height: 20),
             Text(
               widget.partner.displayName,
-              style: const TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.w700),
+              style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 26,
+                  fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 12),
             const CircularProgressIndicator(color: Color(0xFFFF2D6B)),
@@ -776,9 +761,10 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
             Text(
               consentActive
                   ? '15 kunlik ruxsat faol — avtomatik ulanmoqda.\nSherigining ilovasi ochiq bo‘lishi kerak.'
-                  : 'Kamerani ochish uchun so‘rov yuborildi.\nSherigingiz "Ruxsat berish" ni bosishini kutilmoqda...',
+                  : 'Kamerani ochish uchun so‘rov yuborildi.\nSherigingiz rozilik bildirishini kutilmoqda...',
               textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white70, fontSize: 14.5, height: 1.45),
+              style: const TextStyle(
+                  color: Colors.white70, fontSize: 14.5, height: 1.45),
             ),
           ],
         ),
@@ -786,19 +772,8 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
     }
 
     if (frameBytes == null) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(CupertinoIcons.videocam_fill, color: Color(0xFF30D158), size: 54),
-            const SizedBox(height: 14),
-            Text(
-              '${widget.partner.displayName} ruxsat berdi!\nJonli tasvir kutilmoqda...',
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white, fontSize: 16, height: 1.4),
-            ),
-          ],
-        ),
+      return const Center(
+        child: CircularProgressIndicator(color: Colors.white),
       );
     }
 
@@ -812,47 +787,6 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
             fit: BoxFit.cover,
             gaplessPlayback: true,
           ),
-          Positioned(
-            left: 12,
-            bottom: 12,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: Colors.black54,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(
-                widget.partner.displayName,
-                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-              ),
-            ),
-          ),
-          Positioned(
-            top: 12,
-            right: 12,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: Colors.black54,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    _remoteAudioReceived ? Icons.volume_up_rounded : Icons.volume_off_rounded,
-                    color: _remoteAudioReceived ? const Color(0xFF30D158) : Colors.white54,
-                    size: 16,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    _remoteAudioReceived ? 'Ovoz efirda' : 'Ovoz kutilmoqda',
-                    style: const TextStyle(color: Colors.white, fontSize: 11),
-                  ),
-                ],
-              ),
-            ),
-          ),
         ],
       ),
     );
@@ -860,58 +794,12 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
 
   Widget _buildBottomControls(bool isApprovedView) {
     if (widget.isIncomingRequest && !_approved) {
-      if (widget.autoApproved) {
-        return Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            _circleButton(
-              icon: Icons.close_rounded,
-              label: 'Ruxsatni bekor qilish',
-              color: Colors.redAccent,
-              onTap: _revokeConsentAndClose,
-            ),
-            _circleButton(
-              icon: Icons.videocam_rounded,
-              label: 'Qayta urinish',
-              color: const Color(0xFF30D158),
-              onTap: () => _approveAndStartCamera(notifyServer: false),
-            ),
-          ],
-        );
-      }
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: [
-              _circleButton(
-                icon: Icons.close_rounded,
-                label: 'Rad etish',
-                color: Colors.redAccent,
-                onTap: _declineRequest,
-              ),
-              _circleButton(
-                icon: Icons.videocam_rounded,
-                label: '15 kunga ruxsat',
-                color: const Color(0xFF30D158),
-                onTap: () => _approveAndStartCamera(grantConsent: true),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          TextButton(
-            onPressed: () => _approveAndStartCamera(),
-            child: const Text(
-              'Faqat shu marta ruxsat berish',
-              style: TextStyle(color: Colors.white70, fontSize: 12.5),
-            ),
-          ),
-        ],
-      );
+      // Ruxsat so'rash ekranida pastki tugmalar yo'q
+      return const SizedBox.shrink();
     }
 
     if (widget.isIncomingRequest && _approved) {
+      // Faqat pauza va kamera almashtirish — "To'xtatish" yo'q
       return Row(
         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         children: [
@@ -928,16 +816,11 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
             color: _paused ? Colors.orangeAccent : Colors.white24,
             onTap: _togglePause,
           ),
-          _circleButton(
-            icon: Icons.stop_rounded,
-            label: 'To‘xtatish',
-            color: Colors.redAccent,
-            onTap: () => _stopAndClose(),
-          ),
         ],
       );
     }
 
+    // Requester uchun — faqat kamera almashtirish
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
       children: [
@@ -948,12 +831,6 @@ class _CameraRequestScreenState extends State<CameraRequestScreen> with WidgetsB
             color: Colors.white24,
             onTap: _requestRemoteLens,
           ),
-        _circleButton(
-          icon: Icons.close_rounded,
-          label: isApprovedView ? 'Yopish' : 'Bekor qilish',
-          color: Colors.redAccent,
-          onTap: () => _stopAndClose(),
-        ),
       ],
     );
   }

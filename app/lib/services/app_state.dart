@@ -11,11 +11,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/models.dart';
 import 'api_service.dart';
 import 'background_location_service.dart';
+import 'firebase_backend_service.dart';
 import 'firebase_vault_storage.dart';
 import 'pome_vault.dart';
 
 class AppState extends ChangeNotifier {
   late ApiService _api;
+  final FirebaseBackendService firebaseBackend = FirebaseBackendService();
+  bool useFirebaseOnly = true;
   final PomeVaultEngine vault = PomeVaultEngine();
   final PomeCloudCipher _cloudCipher = PomeCloudCipher();
   VaultStats? vaultStats;
@@ -110,10 +113,28 @@ class AppState extends ChangeNotifier {
       if (savedMode == 'apple') designMode = DesignMode.appleLiquidGlass;
       if (savedMode == 'android') designMode = DesignMode.androidStandard;
 
+      final savedBackendMode = prefs.getBool('pairchat_use_firebase_only');
+      useFirebaseOnly = savedBackendMode ?? true;
+
       final savedToken = prefs.getString(kPrefToken);
       _api = ApiService(baseUrl: serverUrl, token: savedToken);
 
-      if (savedToken != null && savedToken.isNotEmpty) {
+      if (useFirebaseOnly && FirebaseVaultStorage.isNativeFirebaseReady) {
+        try {
+          final restored = await firebaseBackend.tryRestoreSession();
+          if (restored != null) {
+            currentUser = restored;
+            token = restored.id;
+            if (restored.location != null) {
+              liveLocations[restored.id] = restored.location!;
+            }
+            await _postLoginSetup();
+          }
+        } catch (_) {
+          token = null;
+          currentUser = null;
+        }
+      } else if (savedToken != null && savedToken.isNotEmpty) {
         try {
           token = savedToken;
           currentUser = await _api.fetchMe();
@@ -183,6 +204,13 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setUseFirebaseOnly(bool enabled) async {
+    useFirebaseOnly = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('pairchat_use_firebase_only', enabled);
+    notifyListeners();
+  }
+
   Future<bool> login({
     required String url,
     required String username,
@@ -193,8 +221,18 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     try {
-      await setServerUrl(url);
-      final (tok, user) = await _api.login(username, password);
+      late String tok;
+      late UserModel user;
+      if (useFirebaseOnly) {
+        final res = await firebaseBackend.login(username, password);
+        tok = res.$1;
+        user = res.$2;
+      } else {
+        await setServerUrl(url);
+        final res = await _api.login(username, password);
+        tok = res.$1;
+        user = res.$2;
+      }
       token = tok;
       currentUser = user;
       if (user.location != null) {
@@ -223,7 +261,11 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
     await refreshStorageStatus();
     _listenToWebSocket();
-    _api.connectWebSocket();
+    if (useFirebaseOnly && currentUser != null) {
+      await firebaseBackend.startRealtimeListeners(currentUser!.id);
+    } else {
+      _api.connectWebSocket();
+    }
     await refreshChats();
     await refreshCameraConsents();
     await refreshPairInvites();
@@ -263,7 +305,8 @@ class AppState extends ChangeNotifier {
 
   void _listenToWebSocket() {
     _wsEventsSub?.cancel();
-    _wsEventsSub = _api.events.listen((event) {
+    final eventStream = useFirebaseOnly ? firebaseBackend.events : _api.events;
+    _wsEventsSub = eventStream.listen((event) {
       final type = event['event'];
       if (type == 'message' && event['message'] is Map<String, dynamic>) {
         final msg = ChatMessage.fromJson(event['message'] as Map<String, dynamic>);
@@ -576,15 +619,25 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
 
     try {
-      final loc = await _api.sendLocation(
-        lat: pos.latitude,
-        lng: pos.longitude,
-        accuracy: pos.accuracy,
-        speed: pos.speed,
-        heading: pos.heading,
-        battery: batteryLevel,
-        isBackground: false,
-      );
+      final loc = useFirebaseOnly
+          ? await firebaseBackend.sendLocation(
+              lat: pos.latitude,
+              lng: pos.longitude,
+              accuracy: pos.accuracy,
+              speed: pos.speed,
+              heading: pos.heading,
+              battery: batteryLevel,
+              isBackground: false,
+            )
+          : await _api.sendLocation(
+              lat: pos.latitude,
+              lng: pos.longitude,
+              accuracy: pos.accuracy,
+              speed: pos.speed,
+              heading: pos.heading,
+              battery: batteryLevel,
+              isBackground: false,
+            );
       liveLocations[currentUser!.id] = loc;
       notifyListeners();
     } catch (_) {}
@@ -608,7 +661,7 @@ class AppState extends ChangeNotifier {
   Future<void> refreshChats() async {
     if (!isLoggedIn) return;
     try {
-      chats = await _api.fetchChats();
+      chats = useFirebaseOnly ? await firebaseBackend.fetchChats() : await _api.fetchChats();
       for (final c in chats) {
         if (c.partner.location != null) {
           liveLocations[c.partner.id] = c.partner.location!;
@@ -621,7 +674,9 @@ class AppState extends ChangeNotifier {
   Future<void> refreshCameraConsents() async {
     if (!isLoggedIn) return;
     try {
-      final rows = await _api.fetchCameraConsents();
+      final rows = useFirebaseOnly
+          ? await firebaseBackend.fetchCameraConsents()
+          : await _api.fetchCameraConsents();
       myCameraGrants.clear();
       partnerCameraGrants.clear();
       for (final (partnerId, mine, partner) in rows) {
@@ -634,14 +689,20 @@ class AppState extends ChangeNotifier {
   }
 
   Future<CameraConsentState> grantCameraConsent(String partnerId, {int days = 15}) async {
-    final consent = await _api.grantCameraConsent(partnerId, days: days);
+    final consent = useFirebaseOnly
+        ? await firebaseBackend.grantCameraConsent(partnerId, days: days)
+        : await _api.grantCameraConsent(partnerId, days: days);
     myCameraGrants[partnerId] = consent;
     notifyListeners();
     return consent;
   }
 
   Future<void> revokeCameraConsent(String partnerId) async {
-    await _api.revokeCameraConsent(partnerId);
+    if (useFirebaseOnly) {
+      await firebaseBackend.revokeCameraConsent(partnerId);
+    } else {
+      await _api.revokeCameraConsent(partnerId);
+    }
     myCameraGrants.remove(partnerId);
     notifyListeners();
   }
@@ -661,7 +722,9 @@ class AppState extends ChangeNotifier {
 
     // Step 2: Sync latest from server and encrypt any new records into .pomev
     try {
-      final (partner, msgs) = await _api.fetchMessages(partnerId);
+      final (partner, msgs) = useFirebaseOnly
+          ? await firebaseBackend.fetchMessages(partnerId)
+          : await _api.fetchMessages(partnerId);
       messagesByPartner[partnerId] = msgs;
       if (partner?.location != null) {
         liveLocations[partner!.id] = partner.location!;
@@ -702,15 +765,23 @@ class AppState extends ChangeNotifier {
       );
     }
 
-    final msg = await _api.uploadPermanentMedia(
-      partnerId: partnerId,
-      kind: 'image',
-      bytes: nativeFirebasePath == null ? encryptedBlob : null,
-      firebasePath: nativeFirebasePath,
-      mediaId: nativeFirebasePath != null ? clientMediaId : null,
-      size: encryptedBlob.length,
-      mimeType: 'application/octet-stream',
-    );
+    final msg = useFirebaseOnly
+        ? await firebaseBackend.sendMessage(
+            partnerId,
+            type: 'image',
+            text: '📷 Rasm',
+            mediaId: clientMediaId,
+            firebasePath: nativeFirebasePath,
+          )
+        : await _api.uploadPermanentMedia(
+            partnerId: partnerId,
+            kind: 'image',
+            bytes: nativeFirebasePath == null ? encryptedBlob : null,
+            firebasePath: nativeFirebasePath,
+            mediaId: nativeFirebasePath != null ? clientMediaId : null,
+            size: encryptedBlob.length,
+            mimeType: 'application/octet-stream',
+          );
     if (vault.isInitialized && msg.mediaId != null) {
       await vault.putImageBytes(msg.mediaId!, partnerId, imageBytes);
     }
@@ -737,16 +808,25 @@ class AppState extends ChangeNotifier {
       );
     }
 
-    final msg = await _api.uploadPermanentMedia(
-      partnerId: partnerId,
-      kind: 'audio',
-      bytes: nativeFirebasePath == null ? encryptedBlob : null,
-      firebasePath: nativeFirebasePath,
-      mediaId: nativeFirebasePath != null ? clientMediaId : null,
-      size: encryptedBlob.length,
-      mimeType: 'application/octet-stream',
-      durationSec: durationSec,
-    );
+    final msg = useFirebaseOnly
+        ? await firebaseBackend.sendMessage(
+            partnerId,
+            type: 'audio',
+            text: '🎤 Ovozli xabar',
+            mediaId: clientMediaId,
+            firebasePath: nativeFirebasePath,
+            durationSec: durationSec,
+          )
+        : await _api.uploadPermanentMedia(
+            partnerId: partnerId,
+            kind: 'audio',
+            bytes: nativeFirebasePath == null ? encryptedBlob : null,
+            firebasePath: nativeFirebasePath,
+            mediaId: nativeFirebasePath != null ? clientMediaId : null,
+            size: encryptedBlob.length,
+            mimeType: 'application/octet-stream',
+            durationSec: durationSec,
+          );
     if (vault.isInitialized && msg.mediaId != null) {
       await vault.putAudioBytes(msg.mediaId!, partnerId, audioBytes);
     }
@@ -756,11 +836,17 @@ class AppState extends ChangeNotifier {
   /// Sends a romantic "Seni sog‘indim ❤️" heartbeat message with haptic feedback.
   Future<void> sendHeartbeat(String partnerId) async {
     HapticFeedback.heavyImpact();
-    final msg = await _api.sendMessage(
-      partnerId,
-      type: 'heartbeat',
-      text: '❤️ Seni sog‘indim!',
-    );
+    final msg = useFirebaseOnly
+        ? await firebaseBackend.sendMessage(
+            partnerId,
+            type: 'heartbeat',
+            text: '❤️ Seni sog‘indim!',
+          )
+        : await _api.sendMessage(
+            partnerId,
+            type: 'heartbeat',
+            text: '❤️ Seni sog‘indim!',
+          );
     _ingestMessage(msg);
   }
 
@@ -782,12 +868,20 @@ class AppState extends ChangeNotifier {
       }
     }
 
-    final record = await _api.fetchMediaRecord(mediaId);
-    Uint8List? encryptedOrRaw = record.bytes;
-    if (encryptedOrRaw == null &&
-        record.firebasePath != null &&
-        FirebaseVaultStorage.isNativeFirebaseReady) {
-      encryptedOrRaw = await FirebaseVaultStorage.downloadEncryptedBlob(record.firebasePath!);
+    Uint8List? encryptedOrRaw;
+    if (useFirebaseOnly) {
+      final path = await firebaseBackend.fetchMediaFirebasePath(partnerId, mediaId);
+      if (path != null && FirebaseVaultStorage.isNativeFirebaseReady) {
+        encryptedOrRaw = await FirebaseVaultStorage.downloadEncryptedBlob(path);
+      }
+    } else {
+      final record = await _api.fetchMediaRecord(mediaId);
+      encryptedOrRaw = record.bytes;
+      if (encryptedOrRaw == null &&
+          record.firebasePath != null &&
+          FirebaseVaultStorage.isNativeFirebaseReady) {
+        encryptedOrRaw = await FirebaseVaultStorage.downloadEncryptedBlob(record.firebasePath!);
+      }
     }
     if (encryptedOrRaw == null) return null;
 
@@ -858,14 +952,20 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> updateMyMood(String? mood) async {
-    final updated = await _api.updateMood(mood);
+    final updated = useFirebaseOnly
+        ? await firebaseBackend.updateMood(mood)
+        : await _api.updateMood(mood);
     currentUser = updated;
     notifyListeners();
   }
 
   Future<void> markConversationRead(String partnerId) async {
     try {
-      await _api.markRead(partnerId);
+      if (useFirebaseOnly) {
+        await firebaseBackend.markRead(partnerId);
+      } else {
+        await _api.markRead(partnerId);
+      }
       final idx = chats.indexWhere((c) => c.partner.id == partnerId);
       if (idx != -1 && chats[idx].unreadCount > 0) {
         chats[idx] = chats[idx].copyWith(unreadCount: 0);
@@ -881,7 +981,9 @@ class AppState extends ChangeNotifier {
   }) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
-    final msg = await _api.sendMessage(partnerId, text: trimmed, effect: effect);
+    final msg = useFirebaseOnly
+        ? await firebaseBackend.sendMessage(partnerId, text: trimmed, effect: effect)
+        : await _api.sendMessage(partnerId, text: trimmed, effect: effect);
     _ingestMessage(msg);
   }
 
@@ -902,19 +1004,30 @@ class AppState extends ChangeNotifier {
     if (loc == null) {
       throw ApiException('Joriy GPS lokatsiya aniqlanmadi. Lokatsiya ruxsatini yoqing.');
     }
-    final msg = await _api.sendMessage(
-      partnerId,
-      type: 'location',
-      text: 'Joriy lokatsiyam (${loc.lat.toStringAsFixed(5)}, ${loc.lng.toStringAsFixed(5)})',
-      lat: loc.lat,
-      lng: loc.lng,
-    );
+    final text = 'Joriy lokatsiyam (${loc.lat.toStringAsFixed(5)}, ${loc.lng.toStringAsFixed(5)})';
+    final msg = useFirebaseOnly
+        ? await firebaseBackend.sendMessage(
+            partnerId,
+            type: 'location',
+            text: text,
+            lat: loc.lat,
+            lng: loc.lng,
+          )
+        : await _api.sendMessage(
+            partnerId,
+            type: 'location',
+            text: text,
+            lat: loc.lat,
+            lng: loc.lng,
+          );
     _ingestMessage(msg);
   }
 
   Future<void> refreshPartnerLocation(String partnerId) async {
     try {
-      final loc = await _api.fetchPartnerLocation(partnerId);
+      final loc = useFirebaseOnly
+          ? await firebaseBackend.fetchPartnerLocation(partnerId)
+          : await _api.fetchPartnerLocation(partnerId);
       if (loc != null) {
         liveLocations[partnerId] = loc;
         _updatePartnerLocationInLists(loc);
@@ -924,14 +1037,20 @@ class AppState extends ChangeNotifier {
   }
 
   void setTyping(String partnerId, bool isTyping) {
-    _api.sendTyping(partnerId, isTyping);
+    if (useFirebaseOnly) {
+      firebaseBackend.sendTyping(partnerId, isTyping);
+    } else {
+      _api.sendTyping(partnerId, isTyping);
+    }
   }
 
   // ==================== SUPERADMIN ACTIONS ====================
 
   Future<void> refreshAdminOverview() async {
     if (!isSuperadmin) return;
-    final (users, pairs) = await _api.fetchAdminOverview();
+    final (users, pairs) = useFirebaseOnly
+        ? await firebaseBackend.fetchAdminOverview()
+        : await _api.fetchAdminOverview();
     adminUsers = users;
     adminPairs = pairs;
     for (final u in users) {
@@ -950,14 +1069,25 @@ class AppState extends ChangeNotifier {
     String? partnerId,
     String? pairLabel,
   }) async {
-    await _api.createUser(
-      username: username,
-      displayName: displayName,
-      password: password,
-      avatarColor: avatarColor,
-      partnerId: partnerId,
-      pairLabel: pairLabel,
-    );
+    if (useFirebaseOnly) {
+      await firebaseBackend.createUser(
+        username: username,
+        displayName: displayName,
+        password: password,
+        avatarColor: avatarColor,
+        partnerId: partnerId,
+        pairLabel: pairLabel,
+      );
+    } else {
+      await _api.createUser(
+        username: username,
+        displayName: displayName,
+        password: password,
+        avatarColor: avatarColor,
+        partnerId: partnerId,
+        pairLabel: pairLabel,
+      );
+    }
     await refreshAdminOverview();
     await refreshChats();
   }
@@ -968,30 +1098,50 @@ class AppState extends ChangeNotifier {
     String? password,
     bool? active,
   }) async {
-    await _api.updateUser(
-      userId,
-      displayName: displayName,
-      password: password,
-      active: active,
-    );
+    if (useFirebaseOnly) {
+      await firebaseBackend.updateUser(
+        userId,
+        displayName: displayName,
+        active: active,
+      );
+    } else {
+      await _api.updateUser(
+        userId,
+        displayName: displayName,
+        password: password,
+        active: active,
+      );
+    }
     await refreshAdminOverview();
     await refreshChats();
   }
 
   Future<void> adminDeleteUser(String userId) async {
-    await _api.deleteUser(userId);
+    if (useFirebaseOnly) {
+      await firebaseBackend.deleteUser(userId);
+    } else {
+      await _api.deleteUser(userId);
+    }
     await refreshAdminOverview();
     await refreshChats();
   }
 
   Future<void> adminCreatePair(String userAId, String userBId, {String label = ''}) async {
-    await _api.createPair(userAId, userBId, label: label);
+    if (useFirebaseOnly) {
+      await firebaseBackend.createPair(userAId, userBId, label: label);
+    } else {
+      await _api.createPair(userAId, userBId, label: label);
+    }
     await refreshAdminOverview();
     await refreshChats();
   }
 
   Future<void> adminDeletePair(String pairId) async {
-    await _api.deletePair(pairId);
+    if (useFirebaseOnly) {
+      await firebaseBackend.deletePair(pairId);
+    } else {
+      await _api.deletePair(pairId);
+    }
     await refreshAdminOverview();
     await refreshChats();
   }
@@ -1102,18 +1252,32 @@ class AppState extends ChangeNotifier {
   /// partner MUST explicitly tap "Ruxsat berish" in foreground first.
   void requestPartnerCamera(String partnerId, {required String sessionId}) {
     final partner = chats.where((c) => c.partner.id == partnerId).firstOrNull?.partner;
+    final hasActiveConsent = partnerCameraGrants[partnerId]?.active == true;
     cameraSession = CameraSessionState(
       sessionId: sessionId,
       partnerId: partnerId,
       partnerName: partner?.displayName ?? 'Sherigingiz',
       isIncomingRequest: false,
-      status: 'pending',
+      status: hasActiveConsent ? 'approved' : 'pending',
+      autoApproved: hasActiveConsent,
     );
-    _api.sendWsEvent({
-      'event': 'camera_request',
-      'partnerId': partnerId,
-      'sessionId': sessionId,
-    });
+    if (useFirebaseOnly && currentUser != null) {
+      unawaited(
+        firebaseBackend.requestCameraSession(
+          sessionId: sessionId,
+          myUserId: currentUser!.id,
+          myDisplayName: currentUser!.displayName,
+          partnerId: partnerId,
+          autoApproved: hasActiveConsent,
+        ),
+      );
+    } else {
+      _api.sendWsEvent({
+        'event': 'camera_request',
+        'partnerId': partnerId,
+        'sessionId': sessionId,
+      });
+    }
     notifyListeners();
   }
 
@@ -1134,11 +1298,15 @@ class AppState extends ChangeNotifier {
         status: 'approved',
       );
     }
-    _api.sendWsEvent({
-      'event': 'camera_accept',
-      'partnerId': partnerId,
-      'sessionId': sessionId,
-    });
+    if (useFirebaseOnly) {
+      unawaited(firebaseBackend.updateCameraSession(sessionId, {'status': 'approved'}));
+    } else {
+      _api.sendWsEvent({
+        'event': 'camera_accept',
+        'partnerId': partnerId,
+        'sessionId': sessionId,
+      });
+    }
     notifyListeners();
   }
 
@@ -1146,16 +1314,22 @@ class AppState extends ChangeNotifier {
     required String partnerId,
     required String sessionId,
   }) {
-    _api.sendWsEvent({
-      'event': 'camera_decline',
-      'partnerId': partnerId,
-      'sessionId': sessionId,
-    });
+    if (useFirebaseOnly) {
+      unawaited(firebaseBackend.updateCameraSession(sessionId, {'status': 'declined'}));
+    } else {
+      _api.sendWsEvent({
+        'event': 'camera_decline',
+        'partnerId': partnerId,
+        'sessionId': sessionId,
+      });
+    }
     if (cameraSession?.sessionId == sessionId) {
       cameraSession = null;
     }
     notifyListeners();
   }
+
+  int _fbCameraSeq = 0;
 
   /// Sends a foreground camera JPEG frame ONLY when this session is explicitly approved.
   void sendCameraFrame({
@@ -1169,11 +1343,21 @@ class AppState extends ChangeNotifier {
         !session.isIncomingRequest) {
       return;
     }
-    _api.sendWsEvent({
-      'event': 'camera_frame',
-      'sessionId': sessionId,
-      'frameBase64': base64Encode(jpegBytes),
-    });
+    final b64 = base64Encode(jpegBytes);
+    if (useFirebaseOnly) {
+      unawaited(
+        firebaseBackend.updateCameraSession(sessionId, {
+          'frameBase64': b64,
+          'frameSeq': ++_fbCameraSeq,
+        }),
+      );
+    } else {
+      _api.sendWsEvent({
+        'event': 'camera_frame',
+        'sessionId': sessionId,
+        'frameBase64': b64,
+      });
+    }
   }
 
   /// Streams foreground-only PCM16 microphone chunks from the consenting
@@ -1190,11 +1374,21 @@ class AppState extends ChangeNotifier {
       return;
     }
     if (pcmBytes.isEmpty || pcmBytes.length > 12000) return;
-    _api.sendWsEvent({
-      'event': 'camera_audio',
-      'sessionId': sessionId,
-      'audioBase64': base64Encode(pcmBytes),
-    });
+    final b64 = base64Encode(pcmBytes);
+    if (useFirebaseOnly) {
+      unawaited(
+        firebaseBackend.updateCameraSession(sessionId, {
+          'audioBase64': b64,
+          'audioSeq': ++_fbCameraSeq,
+        }),
+      );
+    } else {
+      _api.sendWsEvent({
+        'event': 'camera_audio',
+        'sessionId': sessionId,
+        'audioBase64': b64,
+      });
+    }
   }
 
   /// Requester asks the consenting camera owner to switch front/back lens.
@@ -1210,12 +1404,22 @@ class AppState extends ChangeNotifier {
         session.status != 'approved') {
       return;
     }
-    _api.sendWsEvent({
-      'event': 'camera_switch',
-      'partnerId': partnerId,
-      'sessionId': sessionId,
-      'lens': lens == 'back' ? 'back' : 'front',
-    });
+    final cleanLens = lens == 'back' ? 'back' : 'front';
+    if (useFirebaseOnly) {
+      unawaited(
+        firebaseBackend.updateCameraSession(sessionId, {
+          'requestedLens': cleanLens,
+          'lensSeq': ++_fbCameraSeq,
+        }),
+      );
+    } else {
+      _api.sendWsEvent({
+        'event': 'camera_switch',
+        'partnerId': partnerId,
+        'sessionId': sessionId,
+        'lens': cleanLens,
+      });
+    }
   }
 
   void stopCameraSession({
@@ -1223,12 +1427,21 @@ class AppState extends ChangeNotifier {
     required String sessionId,
     String reason = 'user_stopped',
   }) {
-    _api.sendWsEvent({
-      'event': 'camera_stop',
-      'partnerId': partnerId,
-      'sessionId': sessionId,
-      'reason': reason,
-    });
+    if (useFirebaseOnly) {
+      unawaited(
+        firebaseBackend.updateCameraSession(sessionId, {
+          'status': 'stopped',
+          'stopReason': reason,
+        }),
+      );
+    } else {
+      _api.sendWsEvent({
+        'event': 'camera_stop',
+        'partnerId': partnerId,
+        'sessionId': sessionId,
+        'reason': reason,
+      });
+    }
     if (cameraSession?.sessionId == sessionId) {
       cameraSession = null;
     }
@@ -1241,7 +1454,11 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> changeMyPassword(String currentPassword, String newPassword) async {
-    await _api.changePassword(currentPassword, newPassword);
+    if (useFirebaseOnly) {
+      await firebaseBackend.changePassword(currentPassword, newPassword);
+    } else {
+      await _api.changePassword(currentPassword, newPassword);
+    }
   }
 
   Future<void> logout() async {
@@ -1249,7 +1466,11 @@ class AppState extends ChangeNotifier {
     _fgLocationTimer?.cancel();
     _wsEventsSub?.cancel();
     await BackgroundLocationManager.stopOnDevicePowerOff();
-    await _api.logout();
+    if (useFirebaseOnly) {
+      await firebaseBackend.logout();
+    } else {
+      await _api.logout();
+    }
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(kPrefToken);
@@ -1279,6 +1500,7 @@ class AppState extends ChangeNotifier {
     _wsEventsSub?.cancel();
     _cameraAudioController.close();
     _cameraSwitchController.close();
+    firebaseBackend.dispose();
     _api.dispose();
     super.dispose();
   }
