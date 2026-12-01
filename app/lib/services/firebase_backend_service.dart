@@ -146,29 +146,44 @@ class FirebaseBackendService {
     } on FirebaseAuthException catch (e) {
       if ((e.code == 'user-not-found' || e.code == 'invalid-credential') &&
           cleanUser == 'superadmin') {
-        final existing = await _rtdb.ref('users').limitToFirst(1).get();
-        if (!existing.exists) {
+        try {
           cred = await _auth.createUserWithEmailAndPassword(email: email, password: password);
-          await _rtdb.ref('users/${cred.user!.uid}').set({
-            'username': 'superadmin',
-            'displayName': 'Superadmin',
-            'role': 'superadmin',
-            'avatarColor': '#FF2D6B',
-            'active': true,
-            'online': true,
-            'lastSeenAt': ServerValue.timestamp,
-            'createdAt': ServerValue.timestamp,
-          });
-        } else {
-          throw ApiException('Username yoki parol noto‘g‘ri');
+        } on FirebaseAuthException catch (ce) {
+          if (ce.code == 'email-already-in-use') {
+            throw ApiException('Username yoki parol noto‘g‘ri');
+          }
+          throw ApiException('Firebase kirish xatosi: ${ce.message ?? ce.code}');
         }
+        await _rtdb.ref('users/${cred.user!.uid}').set({
+          'username': 'superadmin',
+          'displayName': 'Superadmin',
+          'role': 'superadmin',
+          'avatarColor': '#FF2D6B',
+          'active': true,
+          'online': true,
+          'lastSeenAt': ServerValue.timestamp,
+          'createdAt': ServerValue.timestamp,
+        });
       } else {
         throw ApiException('Firebase kirish xatosi: ${e.message ?? e.code}');
       }
     }
 
     final uid = cred.user!.uid;
-    final snap = await _rtdb.ref('users/$uid').get();
+    var snap = await _rtdb.ref('users/$uid').get();
+    if ((!snap.exists || snap.value is! Map) && cleanUser == 'superadmin') {
+      await _rtdb.ref('users/$uid').set({
+        'username': 'superadmin',
+        'displayName': 'Superadmin',
+        'role': 'superadmin',
+        'avatarColor': '#FF2D6B',
+        'active': true,
+        'online': true,
+        'lastSeenAt': ServerValue.timestamp,
+        'createdAt': ServerValue.timestamp,
+      });
+      snap = await _rtdb.ref('users/$uid').get();
+    }
     if (!snap.exists || snap.value is! Map) {
       throw ApiException('Foydalanuvchi profili Realtime Database da topilmadi');
     }
