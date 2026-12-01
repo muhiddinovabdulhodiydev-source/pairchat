@@ -10,70 +10,86 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.38.10'
           channel: 'stable'
+
       - name: Build Android APK
         working-directory: app
         run: |
           flutter pub get
           flutter build apk --release
+          ls -la build/app/outputs/flutter-apk/
+
       - uses: actions/upload-artifact@v4
         with:
           name: PairChat-Android-APK
           path: app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
 
   build-ios-ipa:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.38.10'
           channel: 'stable'
-      - name: Build iOS Unsigned IPA (Liquid Glass)
+
+      - name: Build iOS Unsigned IPA
         working-directory: app
         run: |
           flutter pub get
           flutter build ios --release --no-codesign
+          ls -la build/ios/iphoneos/
           rm -rf Payload build/ios/ipa
           mkdir -p Payload build/ios/ipa
           cp -R build/ios/iphoneos/Runner.app Payload/Runner.app
           zip -qry build/ios/ipa/PairChat-LiquidGlass-unsigned.ipa Payload
           rm -rf Payload
+          ls -la build/ios/ipa/
+
       - uses: actions/upload-artifact@v4
         with:
           name: PairChat-iOS-LiquidGlass-IPA
           path: app/build/ios/ipa/PairChat-LiquidGlass-unsigned.ipa
+          if-no-files-found: error
 
   build-macos-app:
     runs-on: macos-15
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.38.10'
           channel: 'stable'
-      - name: Build macOS App (Universal Intel + Apple Silicon)
+
+      - name: Build macOS App
         working-directory: app
         run: |
           flutter config --enable-macos-desktop
-          flutter create --platforms=macos --project-name=pair_chat --org=me.po .
-          sed -i '' 's/MACOSX_DEPLOYMENT_TARGET = [0-9.]*/MACOSX_DEPLOYMENT_TARGET = 12.0/g' macos/Runner.xcodeproj/project.pbxproj
+          if [ ! -d macos ]; then
+            echo "macos/ papkasi yo'q, yaratilmoqda..."
+            flutter create --platforms=macos .
+          fi
+          sed -i '' 's/MACOSX_DEPLOYMENT_TARGET = [0-9.]*/MACOSX_DEPLOYMENT_TARGET = 12.0/g' macos/Runner.xcodeproj/project.pbxproj || true
           if [ -f macos/Podfile ]; then
-            sed -i '' "s/platform :osx, '[0-9.]*'/platform :osx, '12.0'/g" macos/Podfile
+            sed -i '' "s/platform :osx, '[0-9.]*'/platform :osx, '12.0'/g" macos/Podfile || true
           fi
           flutter pub get
           flutter build macos --release
           mkdir -p build/macos/dist
           ditto -c -k --sequesterRsrc --keepParent build/macos/Build/Products/Release/pair_chat.app build/macos/dist/PairChat-macOS.zip
+
       - uses: actions/upload-artifact@v4
         with:
           name: PairChat-macOS-App
           path: app/build/macos/dist/PairChat-macOS.zip
+          if-no-files-found: warn
