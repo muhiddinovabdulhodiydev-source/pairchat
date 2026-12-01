@@ -1,0 +1,64 @@
+{
+  "rules": {
+    "users": {
+      ".read": "auth != null",
+      "$uid": {
+        ".write": "auth != null && (auth.uid == $uid || root.child('users').child(auth.uid).child('role').val() == 'superadmin')"
+      }
+    },
+    "pairs": {
+      ".read": "auth != null",
+      ".write": "auth != null && root.child('users').child(auth.uid).child('role').val() == 'superadmin'"
+    },
+    "userPairs": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid == $uid || root.child('users').child(auth.uid).child('role').val() == 'superadmin')",
+        ".write": "auth != null && root.child('users').child(auth.uid).child('role').val() == 'superadmin'"
+      }
+    },
+    "messages": {
+      "$pairKey": {
+        ".read": "auth != null && (root.child('pairs').child($pairKey).child('userAId').val() == auth.uid || root.child('pairs').child($pairKey).child('userBId').val() == auth.uid)",
+        ".write": "auth != null && (root.child('pairs').child($pairKey).child('userAId').val() == auth.uid || root.child('pairs').child($pairKey).child('userBId').val() == auth.uid)"
+      }
+    },
+    "typing": {
+      "$pairKey": {
+        ".read": "auth != null && (root.child('pairs').child($pairKey).child('userAId').val() == auth.uid || root.child('pairs').child($pairKey).child('userBId').val() == auth.uid)",
+        "$uid": {
+          ".write": "auth != null && auth.uid == $uid"
+        }
+      }
+    },
+    "calls": {
+      "$callId": {
+        ".read": "auth != null && (!data.exists() || data.child('callerId').val() == auth.uid || data.child('calleeId').val() == auth.uid)",
+        ".write": "auth != null && (!data.exists() || data.child('callerId').val() == auth.uid || data.child('calleeId').val() == auth.uid)"
+      }
+    },
+    "userCalls": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "auth != null"
+      }
+    },
+    "cameraConsents": {
+      "$consentId": {
+        ".read": "auth != null",
+        ".write": "auth != null"
+      }
+    },
+    "cameraSessions": {
+      "$sessionId": {
+        ".read": "auth != null && (!data.exists() || data.child('requesterId').val() == auth.uid || data.child('targetId').val() == auth.uid)",
+        ".write": "auth != null && (!data.exists() || data.child('requesterId').val() == auth.uid || data.child('targetId').val() == auth.uid)"
+      }
+    },
+    "userCameraSessions": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "auth != null"
+      }
+    }
+  }
+}
