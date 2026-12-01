@@ -20,12 +20,25 @@ jobs:
         with:
           channel: 'stable'
 
-      - name: Upgrade Gradle wrapper to 9.3.1
+      - name: Upgrade Gradle wrapper + AGP + Kotlin
         working-directory: app/android
         run: |
-          sed -i 's|gradle-8\.[0-9.]*-bin.zip|gradle-9.3.1-bin.zip|' gradle/wrapper/gradle-wrapper.properties
+          # Gradle wrapper -> 9.3.1
+          sed -i 's|gradle-[0-9.]*-bin.zip|gradle-9.3.1-bin.zip|' gradle/wrapper/gradle-wrapper.properties
           echo "--- gradle-wrapper.properties ---"
           cat gradle/wrapper/gradle-wrapper.properties
+
+          # AGP -> 9.1.1 (Kotlin DSL yoki Groovy ikkalasini ham qo'llab-quvvatlaydi)
+          sed -i 's/id("com.android.application") version "[0-9.]*"/id("com.android.application") version "9.1.1"/' settings.gradle.kts 2>/dev/null || true
+          sed -i 's/id "com.android.application" version "[0-9.]*"/id "com.android.application" version "9.1.1"/' settings.gradle 2>/dev/null || true
+
+          # Kotlin -> 2.4.10
+          sed -i 's/id("org.jetbrains.kotlin.android") version "[0-9.]*"/id("org.jetbrains.kotlin.android") version "2.4.10"/' settings.gradle.kts 2>/dev/null || true
+          sed -i 's/id "org.jetbrains.kotlin.android" version "[0-9.]*"/id "org.jetbrains.kotlin.android" version "2.4.10"/' settings.gradle 2>/dev/null || true
+
+          echo "--- settings.gradle.kts (AGP/Kotlin qatorlari) ---"
+          grep -E 'com.android.application|org.jetbrains.kotlin.android' settings.gradle.kts 2>/dev/null || true
+          grep -E 'com.android.application|org.jetbrains.kotlin.android' settings.gradle 2>/dev/null || true
 
       - name: Build Android APK
         working-directory: app
