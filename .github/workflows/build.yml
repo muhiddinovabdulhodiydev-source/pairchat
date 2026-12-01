@@ -20,6 +20,13 @@ jobs:
         with:
           channel: 'stable'
 
+      - name: Upgrade Gradle wrapper to 9.3.1
+        working-directory: app/android
+        run: |
+          sed -i 's|gradle-8\.[0-9.]*-bin.zip|gradle-9.3.1-bin.zip|' gradle/wrapper/gradle-wrapper.properties
+          echo "--- gradle-wrapper.properties ---"
+          cat gradle/wrapper/gradle-wrapper.properties
+
       - name: Build Android APK
         working-directory: app
         run: |
@@ -76,7 +83,6 @@ jobs:
         run: |
           flutter config --enable-macos-desktop
           if [ ! -d macos ]; then
-            echo "macos/ papkasi yo'q, yaratilmoqda..."
             flutter create --platforms=macos .
           fi
           sed -i '' 's/MACOSX_DEPLOYMENT_TARGET = [0-9.]*/MACOSX_DEPLOYMENT_TARGET = 12.0/g' macos/Runner.xcodeproj/project.pbxproj || true
