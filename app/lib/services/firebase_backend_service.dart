@@ -131,6 +131,19 @@ class FirebaseBackendService {
 
   // ==================== AUTH ====================
 
+  Future<void> _createSuperadminProfile(String uid) async {
+    await _rtdb.ref('users/$uid').set({
+      'username': 'superadmin',
+      'displayName': 'Superadmin',
+      'role': 'superadmin',
+      'avatarColor': '#FF2D6B',
+      'active': true,
+      'online': true,
+      'lastSeenAt': ServerValue.timestamp,
+      'createdAt': ServerValue.timestamp,
+    });
+  }
+
   Future<(String, UserModel)> login(String username, String password) async {
     if (!FirebaseVaultStorage.isNativeFirebaseReady) {
       throw ApiException(
@@ -155,16 +168,7 @@ class FirebaseBackendService {
           throw ApiException('Firebase kirish xatosi: ${ce.message ?? ce.code}');
         }
         final token = (await cred.user!.getIdToken(true)) ?? cred.user!.uid;
-        await _rtdb.ref('users/${cred.user!.uid}').set({
-          'username': 'superadmin',
-          'displayName': 'Superadmin',
-          'role': 'superadmin',
-          'avatarColor': '#FF2D6B',
-          'active': true,
-          'online': true,
-          'lastSeenAt': ServerValue.timestamp,
-          'createdAt': ServerValue.timestamp,
-        });
+        await _createSuperadminProfile(cred.user!.uid);
         _currentUserId = cred.user!.uid;
         final snap = await _rtdb.ref('users/${cred.user!.uid}').get();
         return (token, _userFromMap(cred.user!.uid, _asMap(snap.value)).copyWith(online: true));
@@ -177,16 +181,7 @@ class FirebaseBackendService {
     final token = (await cred.user!.getIdToken(true)) ?? uid;
     var snap = await _rtdb.ref('users/$uid').get();
     if ((!snap.exists || snap.value is! Map) && cleanUser == 'superadmin') {
-      await _rtdb.ref('users/$uid').set({
-        'username': 'superadmin',
-        'displayName': 'Superadmin',
-        'role': 'superadmin',
-        'avatarColor': '#FF2D6B',
-        'active': true,
-        'online': true,
-        'lastSeenAt': ServerValue.timestamp,
-        'createdAt': ServerValue.timestamp,
-      });
+      await _createSuperadminProfile(uid);
       snap = await _rtdb.ref('users/$uid').get();
     }
     if (!snap.exists || snap.value is! Map) {
