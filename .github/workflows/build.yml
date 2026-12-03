@@ -89,6 +89,12 @@ jobs:
             sed -i '' "s/platform :osx, '[0-9.]*'/platform :osx, '12.0'/g" macos/Podfile
           fi
           flutter pub get
+          # Allow unsigned/ad-hoc macOS builds to use legacy macOS Login Keychain
+          # instead of Data Protection Keychain (which fails with -34018 without an Apple Developer provisioning profile).
+          if [ -f macos/Podfile ]; then
+            (cd macos && pod install)
+            python3 -c "import pathlib, re; root = pathlib.Path('macos/Pods/FirebaseAuth'); [print('Patched:', p) or p.write_text(re.sub(r'(kSecUseDataProtectionKeychain[^\n]*?[:=]\s*(?:\(id\))?)kCFBooleanTrue\b', r'\1kCFBooleanFalse', re.sub(r'(kSecUseDataProtectionKeychain[^\n]*?[:=]\s*)true\b', r'\1false', p.read_text(encoding='utf-8', errors='ignore'))), encoding='utf-8') for p in (list(root.rglob('*.swift')) + list(root.rglob('*.m'))) if 'kSecUseDataProtectionKeychain' in p.read_text(encoding='utf-8', errors='ignore')]"
+          fi
           flutter build macos --release
           mkdir -p build/macos/dist
           ditto -c -k --sequesterRsrc --keepParent build/macos/Build/Products/Release/pair_chat.app build/macos/dist/PairChat-macOS.zip
