@@ -62,6 +62,12 @@ class SecureStore {
     try {
       await _storage.delete(key: '$_prefix$key');
     } catch (_) {}
+    if (defaultTargetPlatform == TargetPlatform.macOS) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('$_prefix$key');
+      } catch (_) {}
+    }
   }
 
   /// Reads [key] from secure storage. If missing, migrates the old plaintext

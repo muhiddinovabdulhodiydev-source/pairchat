@@ -1,9 +1,10 @@
 {
   "rules": {
     "users": {
-      ".read": "auth != null",
+      ".read": "auth != null && root.child('users').child(auth.uid).child('role').val() == 'superadmin'",
       "$uid": {
-        ".write": "auth != null && (auth.uid == $uid || root.child('users').child(auth.uid).child('role').val() == 'superadmin')",
+        ".read": "auth != null && (auth.uid == $uid || (root.child('users').child(auth.uid).child('active').val() == true && root.child('userPairs').child($uid).child(auth.uid).exists()) || root.child('users').child(auth.uid).child('role').val() == 'superadmin')",
+        ".write": "auth != null && ((auth.uid == $uid && (!data.exists() || data.child('active').val() == true)) || root.child('users').child(auth.uid).child('role').val() == 'superadmin')",
         "role": {
           ".validate": "auth != null && (root.child('users').child(auth.uid).child('role').val() == 'superadmin' || (!data.exists() && newData.val() == 'superadmin' && auth.token.email == 'superadmin@pome.app') || (data.exists() && newData.val() == data.val()))"
         },
@@ -13,8 +14,11 @@
       }
     },
     "pairs": {
-      ".read": "auth != null",
-      ".write": "auth != null && root.child('users').child(auth.uid).child('role').val() == 'superadmin'"
+      ".read": "auth != null && root.child('users').child(auth.uid).child('role').val() == 'superadmin'",
+      ".write": "auth != null && root.child('users').child(auth.uid).child('role').val() == 'superadmin'",
+      "$pairKey": {
+        ".read": "auth != null && (root.child('users').child(auth.uid).child('role').val() == 'superadmin' || (root.child('users').child(auth.uid).child('active').val() == true && (data.child('userAId').val() == auth.uid || data.child('userBId').val() == auth.uid)))"
+      }
     },
     "userPairs": {
       "$uid": {
@@ -24,46 +28,56 @@
     },
     "messages": {
       "$pairKey": {
-        ".read": "auth != null && (root.child('pairs').child($pairKey).child('userAId').val() == auth.uid || root.child('pairs').child($pairKey).child('userBId').val() == auth.uid || root.child('users').child(auth.uid).child('role').val() == 'superadmin')",
-        ".write": "auth != null && (root.child('pairs').child($pairKey).child('userAId').val() == auth.uid || root.child('pairs').child($pairKey).child('userBId').val() == auth.uid || root.child('users').child(auth.uid).child('role').val() == 'superadmin')"
+        ".indexOn": ["createdAt"],
+        ".read": "auth != null && (root.child('users').child(auth.uid).child('role').val() == 'superadmin' || (root.child('users').child(auth.uid).child('active').val() == true && (root.child('pairs').child($pairKey).child('userAId').val() == auth.uid || root.child('pairs').child($pairKey).child('userBId').val() == auth.uid)))",
+        "$msgId": {
+          ".write": "auth != null && ((root.child('users').child(auth.uid).child('role').val() == 'superadmin' || (root.child('users').child(auth.uid).child('active').val() == true && (root.child('pairs').child($pairKey).child('userAId').val() == auth.uid || root.child('pairs').child($pairKey).child('userBId').val() == auth.uid))) && ((!data.exists() && newData.child('senderId').val() == auth.uid) || (data.exists() && newData.exists() && newData.child('senderId').val() == data.child('senderId').val())))",
+          "readAt": {
+            ".write": "auth != null && (root.child('users').child(auth.uid).child('role').val() == 'superadmin' || (root.child('users').child(auth.uid).child('active').val() == true && (root.child('pairs').child($pairKey).child('userAId').val() == auth.uid || root.child('pairs').child($pairKey).child('userBId').val() == auth.uid))) && data.parent().exists()"
+          }
+        }
       }
     },
     "typing": {
       "$pairKey": {
-        ".read": "auth != null && (root.child('pairs').child($pairKey).child('userAId').val() == auth.uid || root.child('pairs').child($pairKey).child('userBId').val() == auth.uid || root.child('users').child(auth.uid).child('role').val() == 'superadmin')",
+        ".read": "auth != null && (root.child('users').child(auth.uid).child('role').val() == 'superadmin' || (root.child('users').child(auth.uid).child('active').val() == true && (root.child('pairs').child($pairKey).child('userAId').val() == auth.uid || root.child('pairs').child($pairKey).child('userBId').val() == auth.uid)))",
         "$uid": {
-          ".write": "auth != null && auth.uid == $uid"
+          ".write": "auth != null && auth.uid == $uid && root.child('users').child(auth.uid).child('active').val() == true && (root.child('pairs').child($pairKey).child('userAId').val() == auth.uid || root.child('pairs').child($pairKey).child('userBId').val() == auth.uid || root.child('users').child(auth.uid).child('role').val() == 'superadmin')"
         }
       }
     },
     "calls": {
       "$callId": {
-        ".read": "auth != null && (!data.exists() || data.child('callerId').val() == auth.uid || data.child('calleeId').val() == auth.uid)",
-        ".write": "auth != null && (!data.exists() || data.child('callerId').val() == auth.uid || data.child('calleeId').val() == auth.uid)"
+        ".read": "auth != null && root.child('users').child(auth.uid).child('active').val() == true && (!data.exists() || data.child('callerId').val() == auth.uid || data.child('calleeId').val() == auth.uid)",
+        ".write": "auth != null && root.child('users').child(auth.uid).child('active').val() == true && ((!data.exists() && newData.child('callerId').val() == auth.uid && root.child('userPairs').child(auth.uid).child(newData.child('calleeId').val()).exists()) || (data.exists() && (data.child('callerId').val() == auth.uid || data.child('calleeId').val() == auth.uid)))"
       }
     },
     "userCalls": {
       "$uid": {
-        ".read": "auth != null && auth.uid == $uid",
-        ".write": "auth != null"
+        ".read": "auth != null && auth.uid == $uid && root.child('users').child(auth.uid).child('active').val() == true",
+        "$callId": {
+          ".write": "auth != null && root.child('users').child(auth.uid).child('active').val() == true && (auth.uid == $uid || (root.child('calls').child($callId).child('callerId').val() == auth.uid && root.child('calls').child($callId).child('calleeId').val() == $uid) || (root.child('calls').child($callId).child('calleeId').val() == auth.uid && root.child('calls').child($callId).child('callerId').val() == $uid))"
+        }
       }
     },
     "cameraConsents": {
       "$consentId": {
-        ".read": "auth != null",
-        ".write": "auth != null"
+        ".read": "auth != null && root.child('users').child(auth.uid).child('active').val() == true && (!data.exists() || data.child('ownerId').val() == auth.uid || data.child('granteeId').val() == auth.uid || root.child('users').child(auth.uid).child('role').val() == 'superadmin')",
+        ".write": "auth != null && (root.child('users').child(auth.uid).child('role').val() == 'superadmin' || (root.child('users').child(auth.uid).child('active').val() == true && newData.child('ownerId').val() == auth.uid && $consentId == (auth.uid + '_' + newData.child('granteeId').val()) && root.child('userPairs').child(auth.uid).child(newData.child('granteeId').val()).exists()))"
       }
     },
     "cameraSessions": {
       "$sessionId": {
-        ".read": "auth != null && (!data.exists() || data.child('requesterId').val() == auth.uid || data.child('targetId').val() == auth.uid)",
-        ".write": "auth != null && (!data.exists() || data.child('requesterId').val() == auth.uid || data.child('targetId').val() == auth.uid)"
+        ".read": "auth != null && root.child('users').child(auth.uid).child('active').val() == true && (!data.exists() || data.child('requesterId').val() == auth.uid || data.child('targetId').val() == auth.uid)",
+        ".write": "auth != null && root.child('users').child(auth.uid).child('active').val() == true && ((!data.exists() && newData.child('requesterId').val() == auth.uid && root.child('userPairs').child(auth.uid).child(newData.child('targetId').val()).exists() && ((newData.child('status').val() == 'pending' && newData.child('autoApproved').val() != true) || (root.child('cameraConsents').child(newData.child('targetId').val() + '_' + auth.uid).child('status').val() == 'allowed' && !root.child('cameraConsents').child(newData.child('targetId').val() + '_' + auth.uid).child('revokedAt').exists() && root.child('cameraConsents').child(newData.child('targetId').val() + '_' + auth.uid).child('expiresAt').val() > now))) || (data.exists() && (data.child('requesterId').val() == auth.uid || data.child('targetId').val() == auth.uid) && (newData.child('status').val() != 'approved' || data.child('status').val() == 'approved' || data.child('targetId').val() == auth.uid)))"
       }
     },
     "userCameraSessions": {
       "$uid": {
-        ".read": "auth != null && auth.uid == $uid",
-        ".write": "auth != null"
+        ".read": "auth != null && auth.uid == $uid && root.child('users').child(auth.uid).child('active').val() == true",
+        "$sessionId": {
+          ".write": "auth != null && root.child('users').child(auth.uid).child('active').val() == true && (auth.uid == $uid || (root.child('cameraSessions').child($sessionId).child('requesterId').val() == auth.uid && root.child('cameraSessions').child($sessionId).child('targetId').val() == $uid) || (root.child('cameraSessions').child($sessionId).child('targetId').val() == auth.uid && root.child('cameraSessions').child($sessionId).child('requesterId').val() == $uid))"
+        }
       }
     }
   }

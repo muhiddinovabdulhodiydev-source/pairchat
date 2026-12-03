@@ -22,6 +22,7 @@ class _SuperadminScreenState extends State<SuperadminScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       context.read<AppState>().refreshAdminOverview();
     });
   }
@@ -404,7 +405,15 @@ class _SuperadminScreenState extends State<SuperadminScreen> {
               ),
               IconButton(
                 tooltip: 'Parani ajratish',
-                onPressed: () => state.adminDeletePair(pair.id),
+                onPressed: () async {
+                  try {
+                    await state.adminDeletePair(pair.id);
+                  } catch (e) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+                    }
+                  }
+                },
                 icon: const Icon(Icons.link_off_rounded, color: Colors.redAccent),
               ),
             ],
@@ -424,84 +433,92 @@ class _SuperadminScreenState extends State<SuperadminScreen> {
     final passCtrl = TextEditingController();
     String? selectedPartnerId;
 
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => AlertDialog(
-          title: const Text('Yangi akkaunt ochish'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(labelText: 'Ism (ko‘rinadigan nom)'),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: usernameCtrl,
-                  decoration: const InputDecoration(labelText: 'Username (login)'),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: passCtrl,
-                  obscureText: true,
-                  decoration: InputDecoration(
-                    labelText: state.useFirebaseOnly ? 'Parol (kamida 6 belgi)' : 'Parol (kamida 4 belgi)',
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setModalState) => AlertDialog(
+            title: const Text('Yangi akkaunt ochish'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(labelText: 'Ism (ko‘rinadigan nom)'),
                   ),
-                ),
-                if (existingUsers.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String?>(
-                    initialValue: selectedPartnerId,
-                    decoration: const InputDecoration(labelText: 'Sherik (para) biriktirish (ixtiyoriy)'),
-                    items: [
-                      const DropdownMenuItem<String?>(value: null, child: Text('Hozircha yo‘q')),
-                      ...existingUsers.map(
-                        (u) => DropdownMenuItem<String?>(
-                          value: u.id,
-                          child: Text('${u.displayName} (@${u.username})'),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: usernameCtrl,
+                    decoration: const InputDecoration(labelText: 'Username (login)'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: passCtrl,
+                    obscureText: true,
+                    decoration: InputDecoration(
+                      labelText: state.useFirebaseOnly ? 'Parol (kamida 6 belgi)' : 'Parol (kamida 4 belgi)',
+                    ),
+                  ),
+                  if (existingUsers.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String?>(
+                      initialValue: selectedPartnerId,
+                      decoration: const InputDecoration(labelText: 'Sherik (para) biriktirish (ixtiyoriy)'),
+                      items: [
+                        const DropdownMenuItem<String?>(value: null, child: Text('Hozircha yo‘q')),
+                        ...existingUsers.map(
+                          (u) => DropdownMenuItem<String?>(
+                            value: u.id,
+                            child: Text('${u.displayName} (@${u.username})'),
+                          ),
                         ),
-                      ),
-                    ],
-                    onChanged: (v) => setModalState(() => selectedPartnerId = v),
-                  ),
+                      ],
+                      onChanged: (v) => setModalState(() => selectedPartnerId = v),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor qilish')),
-            FilledButton(
-              onPressed: () async {
-                final uname = usernameCtrl.text.trim();
-                final minPass = state.useFirebaseOnly ? 6 : 4;
-                if (uname.isEmpty || passCtrl.text.length < minPass) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Username va kamida $minPass belgili parol kiriting')),
-                  );
-                  return;
-                }
-                try {
-                  await state.adminCreateUser(
-                    username: uname,
-                    displayName: nameCtrl.text.trim().isEmpty ? uname : nameCtrl.text.trim(),
-                    password: passCtrl.text,
-                    partnerId: selectedPartnerId,
-                  );
-                  if (ctx.mounted) Navigator.pop(ctx);
-                } catch (e) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor qilish')),
+              FilledButton(
+                onPressed: () async {
+                  final uname = usernameCtrl.text.trim();
+                  final minPass = state.useFirebaseOnly ? 6 : 4;
+                  if (uname.isEmpty || passCtrl.text.length < minPass) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Username va kamida $minPass belgili parol kiriting')),
+                    );
+                    return;
                   }
-                }
-              },
-              child: const Text('Ochish'),
-            ),
-          ],
+                  try {
+                    await state.adminCreateUser(
+                      username: uname,
+                      displayName: nameCtrl.text.trim().isEmpty ? uname : nameCtrl.text.trim(),
+                      password: passCtrl.text,
+                      partnerId: selectedPartnerId,
+                    );
+                    if (ctx.mounted) Navigator.pop(ctx);
+                  } catch (e) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+                    }
+                  }
+                },
+                child: const Text('Ochish'),
+              ),
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      Future<void>.delayed(const Duration(milliseconds: 300), () {
+        usernameCtrl.dispose();
+        nameCtrl.dispose();
+        passCtrl.dispose();
+      });
+    }
   }
 
   Future<void> _showCreatePairDialog(
@@ -513,63 +530,69 @@ class _SuperadminScreenState extends State<SuperadminScreen> {
     String userB = users.length > 1 ? users[1].id : users.first.id;
     final labelCtrl = TextEditingController();
 
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => AlertDialog(
-          title: const Text('Ikki kishini para qilib ulash'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButtonFormField<String>(
-                initialValue: userA,
-                decoration: const InputDecoration(labelText: '1-foydalanuvchi'),
-                items: users
-                    .map((u) => DropdownMenuItem(value: u.id, child: Text('${u.displayName} (@${u.username})')))
-                    .toList(),
-                onChanged: (v) => setModalState(() => userA = v ?? userA),
-              ),
-              const SizedBox(height: 10),
-              DropdownButtonFormField<String>(
-                initialValue: userB,
-                decoration: const InputDecoration(labelText: '2-foydalanuvchi (sherigi)'),
-                items: users
-                    .map((u) => DropdownMenuItem(value: u.id, child: Text('${u.displayName} (@${u.username})')))
-                    .toList(),
-                onChanged: (v) => setModalState(() => userB = v ?? userB),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: labelCtrl,
-                decoration: const InputDecoration(labelText: 'Para nomi (ixtiyoriy)'),
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setModalState) => AlertDialog(
+            title: const Text('Ikki kishini para qilib ulash'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  initialValue: userA,
+                  decoration: const InputDecoration(labelText: '1-foydalanuvchi'),
+                  items: users
+                      .map((u) => DropdownMenuItem(value: u.id, child: Text('${u.displayName} (@${u.username})')))
+                      .toList(),
+                  onChanged: (v) => setModalState(() => userA = v ?? userA),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  initialValue: userB,
+                  decoration: const InputDecoration(labelText: '2-foydalanuvchi (sherigi)'),
+                  items: users
+                      .map((u) => DropdownMenuItem(value: u.id, child: Text('${u.displayName} (@${u.username})')))
+                      .toList(),
+                  onChanged: (v) => setModalState(() => userB = v ?? userB),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: labelCtrl,
+                  decoration: const InputDecoration(labelText: 'Para nomi (ixtiyoriy)'),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor qilish')),
+              FilledButton(
+                onPressed: () async {
+                  if (userA == userB) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('2 ta har xil foydalanuvchini tanlang')),
+                    );
+                    return;
+                  }
+                  try {
+                    await state.adminCreatePair(userA, userB, label: labelCtrl.text.trim());
+                    if (ctx.mounted) Navigator.pop(ctx);
+                  } catch (e) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+                    }
+                  }
+                },
+                child: const Text('Ulash'),
               ),
             ],
           ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor qilish')),
-            FilledButton(
-              onPressed: () async {
-                if (userA == userB) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('2 ta har xil foydalanuvchini tanlang')),
-                  );
-                  return;
-                }
-                try {
-                  await state.adminCreatePair(userA, userB, label: labelCtrl.text.trim());
-                  if (ctx.mounted) Navigator.pop(ctx);
-                } catch (e) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
-                  }
-                }
-              },
-              child: const Text('Ulash'),
-            ),
-          ],
         ),
-      ),
-    );
+      );
+    } finally {
+      Future<void>.delayed(const Duration(milliseconds: 300), () {
+        labelCtrl.dispose();
+      });
+    }
   }
 
   Future<void> _showResetPasswordDialog(
@@ -578,32 +601,45 @@ class _SuperadminScreenState extends State<SuperadminScreen> {
     UserModel user,
   ) async {
     final passCtrl = TextEditingController();
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('${user.displayName} parolini yangilash'),
-        content: TextField(
-          controller: passCtrl,
-          obscureText: true,
-          decoration: const InputDecoration(labelText: 'Yangi parol'),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor qilish')),
-          FilledButton(
-            onPressed: () async {
-              try {
-                await state.adminUpdateUser(user.id, password: passCtrl.text);
-                if (ctx.mounted) Navigator.pop(ctx);
-              } catch (e) {
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
-                }
-              }
-            },
-            child: const Text('Saqlash'),
+    final minPass = state.useFirebaseOnly ? 6 : 4;
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('${user.displayName} parolini yangilash'),
+          content: TextField(
+            controller: passCtrl,
+            obscureText: true,
+            decoration: InputDecoration(labelText: 'Yangi parol (kamida $minPass belgi)'),
           ),
-        ],
-      ),
-    );
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor qilish')),
+            FilledButton(
+              onPressed: () async {
+                if (passCtrl.text.length < minPass) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Parol kamida $minPass belgidan iborat bo‘lishi kerak')),
+                  );
+                  return;
+                }
+                try {
+                  await state.adminUpdateUser(user.id, password: passCtrl.text);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                } catch (e) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+                  }
+                }
+              },
+              child: const Text('Saqlash'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      Future<void>.delayed(const Duration(milliseconds: 300), () {
+        passCtrl.dispose();
+      });
+    }
   }
 }

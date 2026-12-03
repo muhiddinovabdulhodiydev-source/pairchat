@@ -38,35 +38,101 @@ function createApp(options = {}) {
   // Simple in-memory brute-force protection for the login endpoint.
   const LOGIN_WINDOW_MS = 15 * 60 * 1000;
   const LOGIN_MAX_FAILURES = 8;
-  const loginFailures = new Map(); // ip -> { count, firstAt }
+  const loginFailures = new Map(); // key (ip or user:<name>) -> { count, firstAt }
 
-  function clientIp(req) {
-    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-    return forwarded || (req.socket && req.socket.remoteAddress) || 'unknown';
+  function pruneLoginFailures() {
+    if (loginFailures.size < 200) return;
+    const now = Date.now();
+    for (const [k, entry] of loginFailures) {
+      if (now - entry.firstAt > LOGIN_WINDOW_MS) {
+        loginFailures.delete(k);
+      }
+    }
   }
 
-  function isLoginRateLimited(ip) {
-    const entry = loginFailures.get(ip);
+  function clientIp(req) {
+    if (process.env.TRUST_PROXY === 'true') {
+      const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+      if (forwarded) return forwarded;
+    }
+    return (req.socket && req.socket.remoteAddress) || 'unknown';
+  }
+
+  function isLoginRateLimited(key) {
+    const entry = loginFailures.get(key);
     if (!entry) return false;
     if (Date.now() - entry.firstAt > LOGIN_WINDOW_MS) {
-      loginFailures.delete(ip);
+      loginFailures.delete(key);
       return false;
     }
     return entry.count >= LOGIN_MAX_FAILURES;
   }
 
-  function recordLoginFailure(ip) {
+  function recordLoginFailure(key) {
+    pruneLoginFailures();
     const now = Date.now();
-    const entry = loginFailures.get(ip);
+    const entry = loginFailures.get(key);
     if (!entry || now - entry.firstAt > LOGIN_WINDOW_MS) {
-      loginFailures.set(ip, { count: 1, firstAt: now });
+      loginFailures.set(key, { count: 1, firstAt: now });
       return;
     }
     entry.count += 1;
   }
 
-  function clearLoginFailures(ip) {
-    loginFailures.delete(ip);
+  function clearLoginFailures(key) {
+    loginFailures.delete(key);
+  }
+
+  function disconnectUserSockets(userId, code = 4003, reason = 'Account disabled') {
+    const set = socketsByUser.get(userId);
+    if (set) {
+      for (const ws of Array.from(set)) {
+        try {
+          ws.close(code, reason);
+        } catch {
+          // ignore
+        }
+      }
+      socketsByUser.delete(userId);
+    }
+    cleanupCameraSessionsForUser(userId, reason);
+  }
+
+  function cleanupCameraSessionsForPair(userAId, userBId, reason = 'pair_dissolved') {
+    for (const [sid, session] of activeCameraSessions.entries()) {
+      const matches =
+        (session.requesterId === userAId && session.targetId === userBId) ||
+        (session.requesterId === userBId && session.targetId === userAId);
+      if (matches) {
+        activeCameraSessions.delete(sid);
+        sendToUser(session.requesterId, {
+          event: 'camera_stop',
+          sessionId: sid,
+          fromUserId: session.targetId,
+          reason,
+        });
+        sendToUser(session.targetId, {
+          event: 'camera_stop',
+          sessionId: sid,
+          fromUserId: session.requesterId,
+          reason,
+        });
+      }
+    }
+  }
+
+  function isValidCoordinates(lat, lng) {
+    if (lat == null || lng == null || lat === '' || lng === '') return false;
+    const latNum = Number(lat);
+    const lngNum = Number(lng);
+    return (
+      Number.isFinite(latNum) &&
+      Number.isFinite(lngNum) &&
+      latNum >= -90 &&
+      latNum <= 90 &&
+      lngNum >= -180 &&
+      lngNum <= 180
+    );
   }
 
   function cleanupCameraSessionsForUser(userId, reason = 'disconnected') {
@@ -137,25 +203,38 @@ function createApp(options = {}) {
     return clean;
   }
 
-  function readJsonBody(req) {
+  function readJsonBody(req, maxBytes = 16 * 1024 * 1024) {
     return new Promise((resolve, reject) => {
-      let body = '';
+      const chunks = [];
+      let totalBytes = 0;
+      let tooLarge = false;
       req.on('data', (chunk) => {
-        body += chunk;
-        if (body.length > 16 * 1024 * 1024) {
-          reject(new Error('Fayl hajmi 16 MB dan oshmasligi kerak'));
-          req.destroy();
+        if (tooLarge) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += buf.length;
+        if (totalBytes > maxBytes) {
+          tooLarge = true;
+          chunks.length = 0;
+          const err = new Error(`Fayl hajmi ${Math.round(maxBytes / (1024 * 1024))} MB dan oshmasligi kerak`);
+          err.statusCode = 413;
+          reject(err);
+          req.resume();
+          return;
         }
+        chunks.push(buf);
       });
       req.on('end', () => {
-        if (!body) return resolve({});
+        if (tooLarge) return;
+        if (totalBytes === 0) return resolve({});
         try {
-          resolve(JSON.parse(body));
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         } catch {
           reject(new Error('Invalid JSON body'));
         }
       });
-      req.on('error', reject);
+      req.on('error', (err) => {
+        if (!tooLarge) reject(err);
+      });
     });
   }
 
@@ -188,15 +267,22 @@ function createApp(options = {}) {
       return res.end();
     }
 
-    const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    let urlObj;
+    try {
+      urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    } catch {
+      return sendJson(res, 400, { error: 'Noto‘g‘ri so‘rov URL yoki Host sarlavhasi' });
+    }
     const pathname = urlObj.pathname;
 
     // Serve compiled Flutter Web Demo bundle for all non-/api routes
     if (req.method === 'GET' && !pathname.startsWith('/api/') && fs.existsSync(webDistDir)) {
+      const rootDir = path.resolve(webDistDir);
       const safeRel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-      let targetFile = path.join(webDistDir, safeRel);
-      if (!targetFile.startsWith(webDistDir) || !fs.existsSync(targetFile) || fs.statSync(targetFile).isDirectory()) {
-        targetFile = path.join(webDistDir, 'index.html');
+      let targetFile = path.resolve(rootDir, safeRel);
+      const insideRoot = targetFile === rootDir || targetFile.startsWith(rootDir + path.sep);
+      if (!insideRoot || !fs.existsSync(targetFile) || fs.statSync(targetFile).isDirectory()) {
+        targetFile = path.join(rootDir, 'index.html');
       }
       if (fs.existsSync(targetFile)) {
         const ext = path.extname(targetFile).toLowerCase();
@@ -204,7 +290,14 @@ function createApp(options = {}) {
           'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
           'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300',
         });
-        fs.createReadStream(targetFile).pipe(res);
+        const stream = fs.createReadStream(targetFile);
+        stream.on('error', () => {
+          if (!res.headersSent) {
+            res.writeHead(500);
+          }
+          res.end();
+        });
+        stream.pipe(res);
         return;
       }
     }
@@ -231,15 +324,23 @@ function createApp(options = {}) {
           });
         }
         const body = await readJsonBody(req);
+        const normUserKey = `user:${String(body.username || '').trim().toLowerCase()}`;
+        if (normUserKey.length > 5 && isLoginRateLimited(normUserKey)) {
+          return sendJson(res, 429, {
+            error: 'Juda ko‘p noto‘g‘ri urinish. 15 daqiqadan so‘ng qayta urinib ko‘ring.',
+          });
+        }
         const user = store.findUserByUsername(body.username);
         if (!user || !verifyPassword(String(body.password || ''), user.passwordHash)) {
           recordLoginFailure(ip);
+          if (normUserKey.length > 5) recordLoginFailure(normUserKey);
           return sendJson(res, 401, { error: 'Username yoki parol noto‘g‘ri' });
         }
         if (user.active === false) {
           return sendJson(res, 403, { error: 'Akkauntingiz Superadmin tomonidan bloklangan' });
         }
         clearLoginFailures(ip);
+        if (normUserKey.length > 5) clearLoginFailures(normUserKey);
         // Transparently upgrade legacy/weaker password hashes to PBKDF2-SHA256 310k.
         if (needsPasswordRehash(user.passwordHash)) {
           try {
@@ -336,10 +437,14 @@ function createApp(options = {}) {
           if (req.method === 'PATCH') {
             const body = await readJsonBody(req);
             const updated = store.updateUser(targetId, body);
+            if (updated.active === false) {
+              disconnectUserSockets(targetId, 4003, 'account_disabled');
+            }
             return sendJson(res, 200, { user: formatUserWithPresence(updated) });
           }
           if (req.method === 'DELETE') {
             store.deleteUser(targetId);
+            disconnectUserSockets(targetId, 4003, 'account_deleted');
             return sendJson(res, 200, { ok: true });
           }
         }
@@ -359,7 +464,10 @@ function createApp(options = {}) {
         const pairMatch = pathname.match(/^\/api\/admin\/pairs\/([^/]+)$/);
         if (pairMatch && req.method === 'DELETE') {
           const pairId = decodeURIComponent(pairMatch[1]);
-          store.deletePair(pairId);
+          const deletedPair = store.deletePair(pairId);
+          if (deletedPair) {
+            cleanupCameraSessionsForPair(deletedPair.userAId, deletedPair.userBId, 'pair_dissolved');
+          }
           return sendJson(res, 200, { ok: true });
         }
       }
@@ -484,7 +592,7 @@ function createApp(options = {}) {
         if (!store.arePaired(currentUser.id, partnerId)) {
           return sendJson(res, 403, { error: 'Bu foydalanuvchiga media yuborish ruxsati yo‘q' });
         }
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, 18 * 1024 * 1024);
         const kind = body.kind === 'audio' ? 'audio' : 'image';
         const pairKey = [currentUser.id, partnerId].sort().join('_');
 
@@ -500,8 +608,11 @@ function createApp(options = {}) {
           ) {
             return sendJson(res, 400, { error: 'Media yo‘li noto‘g‘ri' });
           }
+          if (body.mediaId && store.getMedia(String(body.mediaId))) {
+            return sendJson(res, 409, { error: 'Bu mediaId allaqachon mavjud' });
+          }
           media = store.addMedia({
-            id: body.mediaId || null,
+            id: body.mediaId ? String(body.mediaId) : null,
             senderId: currentUser.id,
             receiverId: partnerId,
             kind,
@@ -603,7 +714,7 @@ function createApp(options = {}) {
 
       // Single-file encrypted `.pomev` vault backup & restore on Firebase Storage
       if (req.method === 'POST' && pathname === '/api/vault/backup') {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, 70 * 1024 * 1024);
         if (!body.dataBase64) {
           return sendJson(res, 400, { error: 'Shifrlangan .pomev fayl ma‘lumoti kerak' });
         }
@@ -686,8 +797,8 @@ function createApp(options = {}) {
       // ==================== LOCATION ROUTES ====================
       if (req.method === 'POST' && pathname === '/api/location') {
         const body = await readJsonBody(req);
-        if (typeof Number(body.lat) !== 'number' || Number.isNaN(Number(body.lat)) || Number.isNaN(Number(body.lng))) {
-          return sendJson(res, 400, { error: 'lat va lng koordinatalari kerak' });
+        if (!isValidCoordinates(body.lat, body.lng)) {
+          return sendJson(res, 400, { error: 'lat (-90..90) va lng (-180..180) koordinatalari kerak' });
         }
         const loc = store.updateLocation(currentUser.id, body);
         broadcastLocation(currentUser.id, loc);
@@ -776,7 +887,8 @@ function createApp(options = {}) {
 
       return sendJson(res, 404, { error: 'Endpoint topilmadi' });
     } catch (err) {
-      return sendJson(res, 400, { error: err.message || 'Server xatoligi' });
+      const status = Number.isInteger(err.statusCode) ? err.statusCode : 400;
+      return sendJson(res, status, { error: err.message || 'Server xatoligi' });
     }
   }
 
@@ -784,7 +896,16 @@ function createApp(options = {}) {
   const wss = new SimpleWebSocketServer({ server, path: '/ws' });
 
   wss.on('connection', (ws, req) => {
-    const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    ws.on('error', () => {
+      // Prevent unhandled EventEmitter errors from crashing the server
+    });
+    let urlObj;
+    try {
+      urlObj = new URL(req.url || '/ws', `http://${req.headers.host || 'localhost'}`);
+    } catch {
+      ws.close(1008, 'Invalid request');
+      return;
+    }
     const token = urlObj.searchParams.get('token') || '';
     const user = store.getUserByToken(token);
     if (!user) {
@@ -803,6 +924,11 @@ function createApp(options = {}) {
 
     ws.on('message', (raw) => {
       try {
+        const liveUser = store.findUserById(user.id);
+        if (!liveUser || liveUser.active === false) {
+          ws.close(4003, 'Account disabled');
+          return;
+        }
         const data = JSON.parse(raw.toString());
         if (data.event === 'ping') {
           ws.send(JSON.stringify({ event: 'pong', time: Date.now() }));
@@ -877,7 +1003,14 @@ function createApp(options = {}) {
                 });
               }
             }
-            const sessionId = String(data.sessionId || `cam_${Date.now()}`);
+            let sessionId = String(data.sessionId || `cam_${Date.now()}`);
+            const existingSession = activeCameraSessions.get(sessionId);
+            if (
+              existingSession &&
+              (existingSession.requesterId !== user.id || existingSession.targetId !== data.partnerId)
+            ) {
+              sessionId = `cam_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
+            }
             const consent = store.getActiveCameraConsent(data.partnerId, user.id);
             if (consent) {
               store.recordCameraActivation(data.partnerId, user.id);
@@ -1051,18 +1184,26 @@ function createApp(options = {}) {
               isTyping: Boolean(data.isTyping),
             });
           }
-        } else if (data.event === 'location_update' && data.lat != null && data.lng != null) {
+        } else if (data.event === 'location_update' && isValidCoordinates(data.lat, data.lng)) {
           const loc = store.updateLocation(user.id, data);
           broadcastLocation(user.id, loc);
         } else if (data.event === 'send_message' && data.partnerId) {
           if (store.arePaired(user.id, data.partnerId)) {
+            const msgType = data.type === 'location' ? 'location' : 'text';
+            const text = String(data.text || '').trim();
+            if (msgType === 'text' && (!text || text.length > 8000)) {
+              return;
+            }
+            if (msgType === 'location' && !isValidCoordinates(data.lat, data.lng)) {
+              return;
+            }
             const msg = store.addMessage({
               senderId: user.id,
               receiverId: data.partnerId,
-              type: data.type === 'location' ? 'location' : 'text',
-              text: data.text || '',
-              lat: data.lat != null ? Number(data.lat) : null,
-              lng: data.lng != null ? Number(data.lng) : null,
+              type: msgType,
+              text: text || (msgType === 'location' ? '📍 Jonli lokatsiya' : ''),
+              lat: msgType === 'location' ? Number(data.lat) : null,
+              lng: msgType === 'location' ? Number(data.lng) : null,
             });
             sendToUser(data.partnerId, { event: 'message', message: msg });
             sendToUser(user.id, { event: 'message', message: msg });
@@ -1096,7 +1237,7 @@ if (require.main === module) {
   const { server } = createApp();
   server.listen(PORT, HOST, () => {
     console.log(`PairChat Backend ishga tushdi: http://${HOST}:${PORT}`);
-    console.log(`Superadmin login: ${process.env.SUPERADMIN_USERNAME || 'superadmin'} / ${process.env.SUPERADMIN_PASSWORD || 'SuperAdmin@2026'}`);
+    console.log(`Superadmin username: ${process.env.SUPERADMIN_USERNAME || 'superadmin'}`);
   });
 }
 

@@ -114,7 +114,14 @@ class Store {
           this.save();
         }
       } catch (err) {
-        console.error('[Store] Failed to load DB, initializing fresh:', err.message);
+        console.error('[Store] Failed to load DB, backing up corrupt file before reinitializing:', err.message);
+        try {
+          const backupPath = `${this.dbFile}.corrupt.${Date.now()}`;
+          fs.copyFileSync(this.dbFile, backupPath);
+          console.error(`[Store] Corrupt DB backed up to ${backupPath}`);
+        } catch (backupErr) {
+          console.error('[Store] Failed to back up corrupt DB:', backupErr.message);
+        }
       }
     }
   }
@@ -279,7 +286,27 @@ class Store {
     }
     this.data.users = this.data.users.filter((u) => u.id !== userId);
     this.data.pairs = this.data.pairs.filter((p) => p.userAId !== userId && p.userBId !== userId);
+    this.data.pairInvites = this.data.pairInvites.filter(
+      (inv) => inv.fromUserId !== userId && inv.toUserId !== userId
+    );
     this.data.messages = this.data.messages.filter((m) => m.senderId !== userId && m.receiverId !== userId);
+    for (const [key, consent] of Object.entries(this.data.cameraConsents)) {
+      if (
+        consent &&
+        (consent.ownerId === userId ||
+          consent.granteeId === userId ||
+          key.startsWith(`${userId}:`) ||
+          key.endsWith(`:${userId}`))
+      ) {
+        delete this.data.cameraConsents[key];
+      }
+    }
+    for (const [mid, rec] of Object.entries(this.data.media)) {
+      if (rec && (rec.senderId === userId || rec.receiverId === userId)) {
+        delete this.data.media[mid];
+      }
+    }
+    delete this.data.vaultBackups[userId];
     delete this.data.locations[userId];
     this.revokeAllSessionsForUser(userId);
     this.save();
@@ -315,12 +342,15 @@ class Store {
   }
 
   deletePair(pairId) {
-    const before = this.data.pairs.length;
-    this.data.pairs = this.data.pairs.filter((p) => p.id !== pairId);
-    if (this.data.pairs.length === before) {
+    const pair = this.data.pairs.find((p) => p.id === pairId);
+    if (!pair) {
       throw new Error('Para topilmadi');
     }
+    this.data.pairs = this.data.pairs.filter((p) => p.id !== pairId);
+    delete this.data.cameraConsents[this._cameraConsentKey(pair.userAId, pair.userBId)];
+    delete this.data.cameraConsents[this._cameraConsentKey(pair.userBId, pair.userAId)];
     this.save();
+    return pair;
   }
 
   createPairInvite(fromUserId, toUserId, label = '') {
@@ -364,6 +394,9 @@ class Store {
     if (!inv) throw new Error('Juftlik taklifi topilmadi');
     if (inv.toUserId !== responderId) {
       throw new Error('Faqat taklif qilingan foydalanuvchi javob bera oladi');
+    }
+    if (inv.status !== 'pending') {
+      throw new Error('Bu taklifga allaqachon javob berilgan');
     }
     inv.status = accept ? 'accepted' : 'declined';
     inv.respondedAt = new Date().toISOString();

@@ -69,10 +69,22 @@ class ApiService {
     }
 
     Map<String, dynamic> data;
-    try {
-      data = jsonDecode(res.body) as Map<String, dynamic>;
-    } catch (_) {
-      data = {'error': 'Server noto‘g‘ri javob qaytardi (${res.statusCode})'};
+    if (res.body.trim().isEmpty && res.statusCode == 204) {
+      data = <String, dynamic>{};
+    } else {
+      try {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic>) {
+          data = decoded;
+        } else {
+          throw const FormatException('Expected JSON object');
+        }
+      } catch (_) {
+        if (res.statusCode < 400) {
+          throw ApiException('Server noto‘g‘ri javob qaytardi (${res.statusCode})', res.statusCode);
+        }
+        data = {'error': 'Server noto‘g‘ri javob qaytardi (${res.statusCode})'};
+      }
     }
 
     if (res.statusCode >= 400) {
@@ -397,7 +409,9 @@ class ApiService {
         (raw) {
           try {
             final decoded = jsonDecode(raw.toString()) as Map<String, dynamic>;
-            _eventsController.add(decoded);
+            if (!_eventsController.isClosed) {
+              _eventsController.add(decoded);
+            }
           } catch (_) {}
         },
         onDone: _scheduleReconnect,

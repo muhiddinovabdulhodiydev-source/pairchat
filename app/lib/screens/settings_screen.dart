@@ -718,105 +718,119 @@ class SettingsScreen extends StatelessWidget {
   ) async {
     final decoyCtrl = TextEditingController(text: stealth.decoyPin);
     final realCtrl = TextEditingController(text: stealth.realPin);
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Ikki parolni sozlash'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: decoyCtrl,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: '1-chi parol (Eslatmalar ochiladi)',
-                hintText: 'masalan: 1111',
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Ikki parolni sozlash'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: decoyCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: '1-chi parol (Eslatmalar ochiladi)',
+                  hintText: 'masalan: 1111',
+                ),
               ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: realCtrl,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: 'po.me paroli (Haqiqiy chat ochiladi)',
-                hintText: 'masalan: 2026',
+              const SizedBox(height: 10),
+              TextField(
+                controller: realCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'po.me paroli (Haqiqiy chat ochiladi)',
+                  hintText: 'masalan: 2026',
+                ),
               ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor qilish')),
+            FilledButton(
+              onPressed: () async {
+                try {
+                  await stealth.updatePins(
+                    newRealPin: realCtrl.text,
+                    newDecoyPin: decoyCtrl.text,
+                  );
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Yashirin parollar saqlandi!')),
+                    );
+                  }
+                } catch (e) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+                  }
+                }
+              },
+              child: const Text('Saqlash'),
             ),
           ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor qilish')),
-          FilledButton(
-            onPressed: () async {
-              try {
-                await stealth.updatePins(
-                  newRealPin: realCtrl.text,
-                  newDecoyPin: decoyCtrl.text,
-                );
-                if (ctx.mounted) Navigator.pop(ctx);
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Yashirin parollar saqlandi!')),
-                  );
-                }
-              } catch (e) {
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
-                }
-              }
-            },
-            child: const Text('Saqlash'),
-          ),
-        ],
-      ),
-    );
+      );
+    } finally {
+      Future<void>.delayed(const Duration(milliseconds: 300), () {
+        decoyCtrl.dispose();
+        realCtrl.dispose();
+      });
+    }
   }
 
   Future<void> _showChangePasswordDialog(BuildContext context, AppState state) async {
     final curCtrl = TextEditingController();
     final newCtrl = TextEditingController();
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Parolni almashtirish'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: curCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(labelText: 'Joriy parol'),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: newCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(labelText: 'Yangi parol'),
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Parolni almashtirish'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: curCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Joriy parol'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: newCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Yangi parol'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor qilish')),
+            FilledButton(
+              onPressed: () async {
+                try {
+                  await state.changeMyPassword(curCtrl.text, newCtrl.text);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Parol muvaffaqiyatli yangilandi')),
+                    );
+                  }
+                } catch (e) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+                  }
+                }
+              },
+              child: const Text('Saqlash'),
             ),
           ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor qilish')),
-          FilledButton(
-            onPressed: () async {
-              try {
-                await state.changeMyPassword(curCtrl.text, newCtrl.text);
-                if (ctx.mounted) Navigator.pop(ctx);
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Parol muvaffaqiyatli yangilandi')),
-                  );
-                }
-              } catch (e) {
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
-                }
-              }
-            },
-            child: const Text('Saqlash'),
-          ),
-        ],
-      ),
-    );
+      );
+    } finally {
+      Future<void>.delayed(const Duration(milliseconds: 300), () {
+        curCtrl.dispose();
+        newCtrl.dispose();
+      });
+    }
   }
 }

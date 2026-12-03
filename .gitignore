@@ -12,3 +12,6 @@
 /app/macos/Flutter/ephemeral/
 /backend/data/
 /backend/node_modules/
+/app/android/.kotlin/
+/releases/
+/releases_v*/

@@ -59,6 +59,16 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
   // 100% Firebase mode -> End-to-End Encrypted WebRTC (DTLS-SRTP + POMEB1 signaling, zero relay latency)
   WebRtcCallService? _webrtc;
   bool _useWebRtc = false;
+  bool _closed = false;
+
+  void _closeOnce(AppState state) {
+    if (_closed) return;
+    _closed = true;
+    state.clearActiveCall();
+    if (mounted) {
+      Navigator.of(context).pop();
+    }
+  }
 
   @override
   void initState() {
@@ -75,24 +85,29 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
         })
         ..onRemoteEnded = () {
           if (mounted) {
-            state.clearActiveCall();
-            Navigator.of(context).pop();
+            _closeOnce(state);
           }
         };
       if (!widget.isIncoming && state.currentUser != null) {
-        state.startCall(widget.partner.id, callId: widget.callId, video: widget.isVideo);
-        unawaited(
-          _webrtc!.startOutgoingCall(
-            callId: widget.callId,
-            myUserId: state.currentUser!.id,
-            myDisplayName: state.currentUser!.displayName,
-            partnerId: widget.partner.id,
-            video: widget.isVideo,
-          ),
-        );
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _closed) return;
+          state.startCall(widget.partner.id, callId: widget.callId, video: widget.isVideo);
+          unawaited(
+            _webrtc!.startOutgoingCall(
+              callId: widget.callId,
+              myUserId: state.currentUser!.id,
+              myDisplayName: state.currentUser!.displayName,
+              partnerId: widget.partner.id,
+              video: widget.isVideo,
+            ),
+          );
+        });
       }
     } else if (!widget.isIncoming) {
-      state.startCall(widget.partner.id, callId: widget.callId, video: widget.isVideo);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _closed) return;
+        state.startCall(widget.partner.id, callId: widget.callId, video: widget.isVideo);
+      });
     }
   }
 
@@ -114,11 +129,13 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final nowForeground = state == AppLifecycleState.resumed;
     _isForeground = nowForeground;
-    // Privacy: immediately stop camera capture when app leaves the foreground.
-    if (!nowForeground && (_cameraController != null || _frameTimer != null)) {
-      _disposeCamera();
-    } else if (nowForeground && _accepted && _cameraOn && widget.isVideo) {
-      _maybeStartVideo();
+    // Privacy: immediately stop camera capture when app leaves the foreground (non-WebRTC fallback only).
+    if (!_useWebRtc) {
+      if (!nowForeground && (_cameraController != null || _frameTimer != null)) {
+        _disposeCamera();
+      } else if (nowForeground && _accepted && _cameraOn && widget.isVideo) {
+        _maybeStartVideo();
+      }
     }
   }
 
@@ -162,6 +179,8 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _declineOrEnd() async {
+    if (_closed) return;
+    _closed = true;
     final state = context.read<AppState>();
     _frameTimer?.cancel();
     await _disposeCamera();
@@ -353,10 +372,7 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
         ? (_webrtc?.isConnected == true || callState?.status == 'connected')
         : (callState?.status == 'connected');
 
-    if (callState != null &&
-        callState.callId == widget.callId &&
-        callState.status == 'connected' &&
-        _timer == null) {
+    if (isConnected && _timer == null) {
       _startCallTimer();
     }
     if (!_useWebRtc &&
@@ -369,18 +385,13 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
         if (mounted) _maybeStartVideo();
       });
     }
-    if (callState != null && (callState.status == 'ended' || callState.status == 'declined')) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        state.clearActiveCall();
-        if (mounted) Navigator.of(context).pop();
-      });
-    }
-    if (!widget.isIncoming &&
+    if (!_closed &&
         callState != null &&
         callState.callId == widget.callId &&
-        callState.status == 'connected' &&
-        _timer == null) {
-      _startCallTimer();
+        (callState.status == 'ended' || callState.status == 'declined')) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _closeOnce(state);
+      });
     }
 
     final statusText = widget.isIncoming && !_accepted
@@ -391,7 +402,14 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
             ? 'Jonli aloqa • ${_formatDuration(_elapsedSec)}'
             : 'Sherigingiz qabul qilishini kutilmoqda...';
 
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          unawaited(_declineOrEnd());
+        }
+      },
+      child: Scaffold(
       backgroundColor: Colors.black,
       body: LiquidGlassBackdrop(
         child: SafeArea(
@@ -417,6 +435,7 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
           ),
         ),
       ),
+    ),
     );
   }
 

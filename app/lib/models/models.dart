@@ -35,8 +35,8 @@ class LocationPoint {
   factory LocationPoint.fromJson(Map<String, dynamic> json) {
     return LocationPoint(
       userId: (json['userId'] ?? '').toString(),
-      lat: (json['lat'] as num).toDouble(),
-      lng: (json['lng'] as num).toDouble(),
+      lat: (json['lat'] as num?)?.toDouble() ?? 0.0,
+      lng: (json['lng'] as num?)?.toDouble() ?? 0.0,
       accuracy: (json['accuracy'] as num?)?.toDouble(),
       speed: (json['speed'] as num?)?.toDouble(),
       heading: (json['heading'] as num?)?.toDouble(),
@@ -57,7 +57,8 @@ class LocationPoint {
             math.cos(_degToRad(other.lat)) *
             math.sin(dLng / 2) *
             math.sin(dLng / 2);
-    final c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+    final clampedA = a.clamp(0.0, 1.0);
+    final c = 2 * math.atan2(math.sqrt(clampedA), math.sqrt(1 - clampedA));
     return earthRadius * c;
   }
 
@@ -127,6 +128,7 @@ class UserModel {
   UserModel copyWith({
     String? displayName,
     String? mood,
+    bool clearMood = false,
     bool? active,
     bool? online,
     DateTime? lastSeenAt,
@@ -138,7 +140,7 @@ class UserModel {
       displayName: displayName ?? this.displayName,
       role: role,
       avatarColor: avatarColor,
-      mood: mood ?? this.mood,
+      mood: clearMood ? null : (mood ?? this.mood),
       active: active ?? this.active,
       online: online ?? this.online,
       lastSeenAt: lastSeenAt ?? this.lastSeenAt,
@@ -244,8 +246,12 @@ class ChatSummary {
   });
 
   factory ChatSummary.fromJson(Map<String, dynamic> json) {
+    final partnerRaw = json['partner'];
+    final partnerMap = partnerRaw is Map<String, dynamic>
+        ? partnerRaw
+        : (partnerRaw is Map ? Map<String, dynamic>.from(partnerRaw) : <String, dynamic>{});
     return ChatSummary(
-      partner: UserModel.fromJson(json['partner'] as Map<String, dynamic>),
+      partner: UserModel.fromJson(partnerMap),
       lastMessage: json['lastMessage'] is Map<String, dynamic>
           ? ChatMessage.fromJson(json['lastMessage'] as Map<String, dynamic>)
           : null,
@@ -381,22 +387,28 @@ class ActiveCallState {
 /// per-session prompt until `allowedUntil`. Every 1 year (365 days) the owner is re-asked.
 class CameraConsentState {
   final String partnerId;
-  final bool active;
+  final bool _active;
   final String status; // 'allowed' | 'expired'
   final DateTime? grantedAt;
   final DateTime? allowedUntil;
   final int windowDays;
   final DateTime? lastActivationAt;
 
+  /// Dynamically checks expiration time so expired consents never stay active in memory.
+  bool get active =>
+      _active &&
+      status == 'allowed' &&
+      (allowedUntil == null || allowedUntil!.isAfter(DateTime.now()));
+
   const CameraConsentState({
     required this.partnerId,
-    required this.active,
+    required bool active,
     required this.status,
     this.grantedAt,
     this.allowedUntil,
     this.windowDays = 365,
     this.lastActivationAt,
-  });
+  }) : _active = active;
 
   factory CameraConsentState.fromJson(Map<String, dynamic> json, {required String partnerId}) {
     final active = json['active'] == true;

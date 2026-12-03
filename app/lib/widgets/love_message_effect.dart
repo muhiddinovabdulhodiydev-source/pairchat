@@ -81,16 +81,21 @@ class _LoveHeartsOverlayState extends State<LoveHeartsOverlay>
     }
   }
 
+  bool _disposed = false;
+
   @override
   void dispose() {
+    _disposed = true;
     widget.controller.removeListener(_onTrigger);
-    for (final b in _activeBursts) {
+    for (final b in List.of(_activeBursts)) {
       b.anim.dispose();
     }
+    _activeBursts.clear();
     super.dispose();
   }
 
   void _onTrigger() {
+    if (!mounted || _disposed) return;
     final anim = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1950),
@@ -112,8 +117,11 @@ class _LoveHeartsOverlayState extends State<LoveHeartsOverlay>
     setState(() => _activeBursts.add(entry));
 
     anim.forward().whenComplete(() {
+      if (_disposed) return;
       if (mounted) {
         setState(() => _activeBursts.remove(entry));
+      } else {
+        _activeBursts.remove(entry);
       }
       anim.dispose();
     });

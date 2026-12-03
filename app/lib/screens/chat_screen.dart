@@ -43,6 +43,8 @@ class _ChatScreenState extends State<ChatScreen> {
   int _recordSeconds = 0;
   String? _playingMediaId;
   String? _lastSeenMessageId;
+  int _lastMessageCount = 0;
+  String? _activeRecordPath;
 
   @override
   void initState() {
@@ -51,6 +53,7 @@ class _ChatScreenState extends State<ChatScreen> {
       if (mounted) setState(() => _playingMediaId = null);
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       final state = context.read<AppState>();
       state.loadConversation(widget.partner.id);
       state.refreshPartnerLocation(widget.partner.id);
@@ -61,7 +64,23 @@ class _ChatScreenState extends State<ChatScreen> {
   void dispose() {
     _typingDebounce?.cancel();
     _recordTimer?.cancel();
-    _audioRecorder.dispose();
+    final interruptedPath = _activeRecordPath;
+    _activeRecordPath = null;
+    if (_recording && interruptedPath != null) {
+      _audioRecorder.stop().catchError((_) => null).whenComplete(() async {
+        try {
+          final f = File(interruptedPath);
+          if (await f.exists()) {
+            final len = await f.length();
+            if (len > 0) await f.writeAsBytes(Uint8List(len), flush: true);
+            await f.delete();
+          }
+        } catch (_) {}
+        _audioRecorder.dispose();
+      });
+    } else {
+      _audioRecorder.dispose();
+    }
     _audioPlayer.dispose();
     _loveBurst.dispose();
     _inputCtrl.dispose();
@@ -171,6 +190,7 @@ class _ChatScreenState extends State<ChatScreen> {
         _recordSeconds = 0;
       });
       final tempPath = await _audioRecorder.stop();
+      _activeRecordPath = null;
       if (tempPath != null && tempPath.isNotEmpty) {
         final tempFile = File(tempPath);
         try {
@@ -180,7 +200,7 @@ class _ChatScreenState extends State<ChatScreen> {
             await tempFile.writeAsBytes(Uint8List(bytes.length), flush: true);
             await tempFile.delete();
             await state.sendPermanentVoice(widget.partner.id, bytes, duration);
-            _scrollToBottom();
+            if (mounted) _scrollToBottom();
           }
         } catch (e) {
           if (mounted) {
@@ -194,20 +214,25 @@ class _ChatScreenState extends State<ChatScreen> {
 
     try {
       final hasPerm = await _audioRecorder.hasPermission();
+      if (!mounted) return;
       if (!hasPerm) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Mikrofon ruxsati kerak')),
-          );
-        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Mikrofon ruxsati kerak')),
+        );
         return;
       }
       final tmpDir = await getTemporaryDirectory();
+      if (!mounted) return;
       final tmpFile = '${tmpDir.path}/.pome_rec_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      _activeRecordPath = tmpFile;
       await _audioRecorder.start(
         const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 64000, sampleRate: 24000),
         path: tmpFile,
       );
+      if (!mounted) {
+        await _audioRecorder.stop();
+        return;
+      }
       setState(() {
         _recording = true;
         _recordSeconds = 0;
@@ -216,6 +241,7 @@ class _ChatScreenState extends State<ChatScreen> {
         if (mounted) setState(() => _recordSeconds++);
       });
     } catch (e) {
+      _activeRecordPath = null;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Yozib olib bo‘lmadi: $e')));
       }
@@ -226,7 +252,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final state = context.read<AppState>();
     if (_playingMediaId == mediaId) {
       await _audioPlayer.stop();
-      setState(() => _playingMediaId = null);
+      if (mounted) setState(() => _playingMediaId = null);
       return;
     }
     try {
@@ -236,12 +262,12 @@ class _ChatScreenState extends State<ChatScreen> {
         mediaId: mediaId,
         isAudio: true,
       );
-      if (bytes == null) return;
+      if (bytes == null || !mounted) return;
       setState(() => _playingMediaId = mediaId);
       await _audioPlayer.play(BytesSource(bytes));
     } catch (e) {
-      setState(() => _playingMediaId = null);
       if (mounted) {
+        setState(() => _playingMediaId = null);
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Audio ijro etilmadi: $e')));
       }
     }
@@ -259,7 +285,11 @@ class _ChatScreenState extends State<ChatScreen> {
     final messages = state.messagesByPartner[partner.id] ?? const [];
     final isTyping = state.typingByUser[partner.id] == true;
 
-    // Auto-trigger Instagram Love hearts burst when a new incoming Love message arrives!
+    // Auto-scroll on initial load or when new messages arrive, and trigger Love hearts burst.
+    if (messages.length > _lastMessageCount) {
+      _lastMessageCount = messages.length;
+      _scrollToBottom();
+    }
     if (messages.isNotEmpty) {
       final latest = messages.last;
       if (_lastSeenMessageId != null &&
@@ -413,8 +443,14 @@ class _ChatScreenState extends State<ChatScreen> {
           tooltip: 'Seni sog‘indim ❤️',
           onPressed: () async {
             _loveBurst.trigger(intense: true);
-            await state.sendHeartbeat(partner.id);
-            _scrollToBottom();
+            try {
+              await state.sendHeartbeat(partner.id);
+              if (mounted) _scrollToBottom();
+            } catch (e) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+              }
+            }
           },
           icon: const Icon(CupertinoIcons.heart_fill, color: Color(0xFFFF375F), size: 22),
         ),
@@ -721,6 +757,7 @@ class _MessageBubble extends StatelessWidget {
       );
     } else if (message.isImage && message.mediaId != null) {
       content = _EncryptedImagePreview(
+        key: ValueKey(message.mediaId),
         partnerId: partnerId,
         mediaId: message.mediaId!,
       );
@@ -911,7 +948,7 @@ class _MessageBubble extends StatelessWidget {
 class _EncryptedImagePreview extends StatefulWidget {
   final String partnerId;
   final String mediaId;
-  const _EncryptedImagePreview({required this.partnerId, required this.mediaId});
+  const _EncryptedImagePreview({super.key, required this.partnerId, required this.mediaId});
 
   @override
   State<_EncryptedImagePreview> createState() => _EncryptedImagePreviewState();
@@ -923,6 +960,18 @@ class _EncryptedImagePreviewState extends State<_EncryptedImagePreview> {
   @override
   void initState() {
     super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _EncryptedImagePreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.mediaId != widget.mediaId || oldWidget.partnerId != widget.partnerId) {
+      _load();
+    }
+  }
+
+  void _load() {
     _bytesFuture = context.read<AppState>().loadDecryptedMediaBytes(
           partnerId: widget.partnerId,
           mediaId: widget.mediaId,

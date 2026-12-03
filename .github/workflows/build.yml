@@ -105,14 +105,15 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
-      - name: Upload assets to v1.0.0 release
+      - name: Upload assets to v1.0.1 release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          TAG="v1.0.1"
           FILES=()
           if [ -f dist/PairChat-Android-APK/app-release.apk ]; then
-            cp dist/PairChat-Android-APK/app-release.apk dist/PairChat-1.0.0-release.apk
-            FILES+=(dist/PairChat-1.0.0-release.apk)
+            cp dist/PairChat-Android-APK/app-release.apk dist/PairChat-1.0.1-release.apk
+            FILES+=(dist/PairChat-1.0.1-release.apk)
           fi
           if [ -f dist/PairChat-iOS-LiquidGlass-IPA/PairChat-LiquidGlass-unsigned.ipa ]; then
             FILES+=(dist/PairChat-iOS-LiquidGlass-IPA/PairChat-LiquidGlass-unsigned.ipa)
@@ -120,4 +121,7 @@ jobs:
           if [ -f dist/PairChat-macOS-App/PairChat-macOS.zip ]; then
             FILES+=(dist/PairChat-macOS-App/PairChat-macOS.zip)
           fi
-          gh release upload v1.0.0 "${FILES[@]}" --repo "${{ github.repository }}" --clobber
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "${{ github.repository }}" --title "PairChat (po.me) $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" "${FILES[@]}" --repo "${{ github.repository }}" --clobber

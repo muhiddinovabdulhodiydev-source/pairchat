@@ -19,6 +19,7 @@ class StealthCalculatorScreen extends StatefulWidget {
 
 class _StealthCalculatorScreenState extends State<StealthCalculatorScreen> {
   String _display = '0';
+  String _pinBuffer = '';
   String _expression = '';
   double? _firstOperand;
   String? _operator;
@@ -27,6 +28,16 @@ class _StealthCalculatorScreenState extends State<StealthCalculatorScreen> {
   void _onDigit(String digit) {
     HapticFeedback.selectionClick();
     setState(() {
+      if (_operator == null) {
+        if (_resetNext) {
+          _pinBuffer = digit == '.' ? '' : digit;
+        } else if (digit != '.' && _pinBuffer.length < 24) {
+          _pinBuffer += digit;
+        }
+      } else {
+        _pinBuffer = '';
+      }
+
       if (_resetNext || _display == '0') {
         _display = digit == '.' ? '0.' : digit;
         _resetNext = false;
@@ -42,6 +53,7 @@ class _StealthCalculatorScreenState extends State<StealthCalculatorScreen> {
     HapticFeedback.selectionClick();
     setState(() {
       _display = '0';
+      _pinBuffer = '';
       _expression = '';
       _firstOperand = null;
       _operator = null;
@@ -52,6 +64,7 @@ class _StealthCalculatorScreenState extends State<StealthCalculatorScreen> {
   void _onToggleSign() {
     if (_display == '0') return;
     setState(() {
+      _pinBuffer = '';
       _display = _display.startsWith('-') ? _display.substring(1) : '-$_display';
     });
   }
@@ -60,6 +73,7 @@ class _StealthCalculatorScreenState extends State<StealthCalculatorScreen> {
     final v = double.tryParse(_display);
     if (v == null) return;
     setState(() {
+      _pinBuffer = '';
       _display = _formatNumber(v / 100.0);
     });
   }
@@ -69,6 +83,7 @@ class _StealthCalculatorScreenState extends State<StealthCalculatorScreen> {
     final current = double.tryParse(_display);
     if (current == null) return;
     setState(() {
+      _pinBuffer = '';
       _firstOperand = current;
       _operator = op;
       _expression = '${_formatNumber(current)} $op';
@@ -80,9 +95,11 @@ class _StealthCalculatorScreenState extends State<StealthCalculatorScreen> {
     HapticFeedback.mediumImpact();
     final stealth = context.read<StealthSecurityService>();
 
-    // Check Dual-PIN silently when no pending math operator is active
+    // Check Dual-PIN silently when no pending math operator is active.
+    // Uses _pinBuffer so PINs with leading zeros (e.g. 0123) or >12 digits work reliably.
     if (_operator == null) {
-      final unlocked = stealth.tryUnlockWithPin(_display);
+      final candidate = _pinBuffer.isNotEmpty ? _pinBuffer : _display;
+      final unlocked = stealth.tryUnlockWithPin(candidate);
       if (unlocked) {
         _onClear();
         return;
@@ -136,114 +153,126 @@ class _StealthCalculatorScreenState extends State<StealthCalculatorScreen> {
     return Scaffold(
       backgroundColor: const Color(0xFF000000),
       body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  Expanded(
-                    child: Container(
-                      width: double.infinity,
-                      alignment: Alignment.bottomRight,
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 16),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        crossAxisAlignment: CrossAxisAlignment.end,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxHeight < 520;
+            final btnHeight = compact ? ((constraints.maxHeight * 0.68) / 5.5).clamp(40.0, 62.0) : 74.0;
+            final gap = compact ? 6.0 : 12.0;
+            final fontSize = compact ? 22.0 : 30.0;
+            return Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(16, compact ? 4 : 12, 16, compact ? 8 : 20),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: Container(
+                          width: double.infinity,
+                          alignment: Alignment.bottomRight,
+                          padding: EdgeInsets.symmetric(horizontal: 10, vertical: compact ? 4 : 16),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              if (_expression.isNotEmpty)
+                                Text(
+                                  _expression,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: const Color(0xFF8E8E93),
+                                    fontSize: compact ? 16 : 22,
+                                    fontWeight: FontWeight.w400,
+                                  ),
+                                ),
+                              SizedBox(height: compact ? 2 : 6),
+                              Flexible(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  alignment: Alignment.centerRight,
+                                  child: Text(
+                                    _display,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 68,
+                                      fontWeight: FontWeight.w300,
+                                      letterSpacing: -1.5,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      _buildRow([
+                        _calcBtn('AC', bg: const Color(0xFFA5A5A5), fg: Colors.black, height: btnHeight, fontSize: fontSize, onTap: _onClear),
+                        _calcBtn('±', bg: const Color(0xFFA5A5A5), fg: Colors.black, height: btnHeight, fontSize: fontSize, onTap: _onToggleSign),
+                        _calcBtn('%', bg: const Color(0xFFA5A5A5), fg: Colors.black, height: btnHeight, fontSize: fontSize, onTap: _onPercent),
+                        _calcBtn('÷', bg: const Color(0xFFFF9F0A), fg: Colors.white, height: btnHeight, fontSize: fontSize, onTap: () => _onOperator('÷')),
+                      ], gap: gap),
+                      SizedBox(height: gap),
+                      _buildRow([
+                        _calcBtn('7', height: btnHeight, fontSize: fontSize, onTap: () => _onDigit('7')),
+                        _calcBtn('8', height: btnHeight, fontSize: fontSize, onTap: () => _onDigit('8')),
+                        _calcBtn('9', height: btnHeight, fontSize: fontSize, onTap: () => _onDigit('9')),
+                        _calcBtn('×', bg: const Color(0xFFFF9F0A), fg: Colors.white, height: btnHeight, fontSize: fontSize, onTap: () => _onOperator('×')),
+                      ], gap: gap),
+                      SizedBox(height: gap),
+                      _buildRow([
+                        _calcBtn('4', height: btnHeight, fontSize: fontSize, onTap: () => _onDigit('4')),
+                        _calcBtn('5', height: btnHeight, fontSize: fontSize, onTap: () => _onDigit('5')),
+                        _calcBtn('6', height: btnHeight, fontSize: fontSize, onTap: () => _onDigit('6')),
+                        _calcBtn('−', bg: const Color(0xFFFF9F0A), fg: Colors.white, height: btnHeight, fontSize: fontSize, onTap: () => _onOperator('−')),
+                      ], gap: gap),
+                      SizedBox(height: gap),
+                      _buildRow([
+                        _calcBtn('1', height: btnHeight, fontSize: fontSize, onTap: () => _onDigit('1')),
+                        _calcBtn('2', height: btnHeight, fontSize: fontSize, onTap: () => _onDigit('2')),
+                        _calcBtn('3', height: btnHeight, fontSize: fontSize, onTap: () => _onDigit('3')),
+                        _calcBtn('+', bg: const Color(0xFFFF9F0A), fg: Colors.white, height: btnHeight, fontSize: fontSize, onTap: () => _onOperator('+')),
+                      ], gap: gap),
+                      SizedBox(height: gap),
+                      Row(
                         children: [
-                          if (_expression.isNotEmpty)
-                            Text(
-                              _expression,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Color(0xFF8E8E93),
-                                fontSize: 22,
-                                fontWeight: FontWeight.w400,
-                              ),
-                            ),
-                          const SizedBox(height: 6),
-                          FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: Alignment.centerRight,
-                            child: Text(
-                              _display,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 68,
-                                fontWeight: FontWeight.w300,
-                                letterSpacing: -1.5,
-                              ),
+                          Expanded(
+                            flex: 2,
+                            child: _calcBtn('0', wide: true, height: btnHeight, fontSize: fontSize, onTap: () => _onDigit('0')),
+                          ),
+                          SizedBox(width: gap),
+                          Expanded(child: _calcBtn('.', height: btnHeight, fontSize: fontSize, onTap: () => _onDigit('.'))),
+                          SizedBox(width: gap),
+                          Expanded(
+                            child: _calcBtn(
+                              '=',
+                              bg: const Color(0xFFFF9F0A),
+                              fg: Colors.white,
+                              height: btnHeight,
+                              fontSize: fontSize,
+                              onTap: _onEquals,
+                              onLongPress: _onHiddenBiometricTrigger,
                             ),
                           ),
                         ],
                       ),
-                    ),
-                  ),
-                  _buildRow([
-                    _calcBtn('AC', bg: const Color(0xFFA5A5A5), fg: Colors.black, onTap: _onClear),
-                    _calcBtn('±', bg: const Color(0xFFA5A5A5), fg: Colors.black, onTap: _onToggleSign),
-                    _calcBtn('%', bg: const Color(0xFFA5A5A5), fg: Colors.black, onTap: _onPercent),
-                    _calcBtn('÷', bg: const Color(0xFFFF9F0A), fg: Colors.white, onTap: () => _onOperator('÷')),
-                  ]),
-                  const SizedBox(height: 12),
-                  _buildRow([
-                    _calcBtn('7', onTap: () => _onDigit('7')),
-                    _calcBtn('8', onTap: () => _onDigit('8')),
-                    _calcBtn('9', onTap: () => _onDigit('9')),
-                    _calcBtn('×', bg: const Color(0xFFFF9F0A), fg: Colors.white, onTap: () => _onOperator('×')),
-                  ]),
-                  const SizedBox(height: 12),
-                  _buildRow([
-                    _calcBtn('4', onTap: () => _onDigit('4')),
-                    _calcBtn('5', onTap: () => _onDigit('5')),
-                    _calcBtn('6', onTap: () => _onDigit('6')),
-                    _calcBtn('−', bg: const Color(0xFFFF9F0A), fg: Colors.white, onTap: () => _onOperator('−')),
-                  ]),
-                  const SizedBox(height: 12),
-                  _buildRow([
-                    _calcBtn('1', onTap: () => _onDigit('1')),
-                    _calcBtn('2', onTap: () => _onDigit('2')),
-                    _calcBtn('3', onTap: () => _onDigit('3')),
-                    _calcBtn('+', bg: const Color(0xFFFF9F0A), fg: Colors.white, onTap: () => _onOperator('+')),
-                  ]),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        flex: 2,
-                        child: _calcBtn('0', wide: true, onTap: () => _onDigit('0')),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(child: _calcBtn('.', onTap: () => _onDigit('.'))),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: _calcBtn(
-                          '=',
-                          bg: const Color(0xFFFF9F0A),
-                          fg: Colors.white,
-                          onTap: _onEquals,
-                          onLongPress: _onHiddenBiometricTrigger,
-                        ),
-                      ),
                     ],
                   ),
-                ],
+                ),
               ),
-            ),
-          ),
+            );
+          },
         ),
       ),
     );
   }
 
-  Widget _buildRow(List<Widget> buttons) {
+  Widget _buildRow(List<Widget> buttons, {double gap = 12}) {
     return Row(
       children: [
         for (int i = 0; i < buttons.length; i++) ...[
-          if (i > 0) const SizedBox(width: 12),
+          if (i > 0) SizedBox(width: gap),
           Expanded(child: buttons[i]),
         ],
       ],
@@ -255,6 +284,8 @@ class _StealthCalculatorScreenState extends State<StealthCalculatorScreen> {
     Color bg = const Color(0xFF333333),
     Color fg = Colors.white,
     bool wide = false,
+    double height = 74,
+    double fontSize = 30,
     required VoidCallback onTap,
     VoidCallback? onLongPress,
   }) {
@@ -262,18 +293,18 @@ class _StealthCalculatorScreenState extends State<StealthCalculatorScreen> {
       onTap: onTap,
       onLongPress: onLongPress,
       child: Container(
-        height: 74,
+        height: height,
         alignment: wide ? Alignment.centerLeft : Alignment.center,
         padding: wide ? const EdgeInsets.only(left: 28) : EdgeInsets.zero,
         decoration: BoxDecoration(
           color: bg,
-          borderRadius: BorderRadius.circular(37),
+          borderRadius: BorderRadius.circular(height / 2),
         ),
         child: Text(
           label,
           style: TextStyle(
             color: fg,
-            fontSize: 30,
+            fontSize: fontSize,
             fontWeight: FontWeight.w500,
           ),
         ),
@@ -373,36 +404,43 @@ class DecoyNotesScreen extends StatelessWidget {
   ) async {
     final titleCtrl = TextEditingController();
     final bodyCtrl = TextEditingController();
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Yangi eslatma'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: titleCtrl,
-              decoration: const InputDecoration(labelText: 'Sarlavha'),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: bodyCtrl,
-              maxLines: 3,
-              decoration: const InputDecoration(labelText: 'Matn'),
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Yangi eslatma'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: titleCtrl,
+                decoration: const InputDecoration(labelText: 'Sarlavha'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: bodyCtrl,
+                maxLines: 3,
+                decoration: const InputDecoration(labelText: 'Matn'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor qilish')),
+            FilledButton(
+              onPressed: () async {
+                await stealth.addDecoyNote(titleCtrl.text, bodyCtrl.text);
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: const Text('Saqlash'),
             ),
           ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor qilish')),
-          FilledButton(
-            onPressed: () async {
-              await stealth.addDecoyNote(titleCtrl.text, bodyCtrl.text);
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('Saqlash'),
-          ),
-        ],
-      ),
-    );
+      );
+    } finally {
+      Future<void>.delayed(const Duration(milliseconds: 300), () {
+        titleCtrl.dispose();
+        bodyCtrl.dispose();
+      });
+    }
   }
 }

@@ -256,19 +256,19 @@ class AppState extends ChangeNotifier {
 
   Future<void> _postLoginSetup() async {
     try {
-      await vault.initialize();
+      await vault.initialize(userId: currentUser?.id);
       vaultStats = await vault.getStats();
     } catch (_) {}
     await refreshStorageStatus();
     _listenToWebSocket();
+    await refreshChats();
+    await refreshCameraConsents();
+    await refreshPairInvites();
     if (useFirebaseOnly && currentUser != null) {
       await firebaseBackend.startRealtimeListeners(currentUser!.id);
     } else {
       _api.connectWebSocket();
     }
-    await refreshChats();
-    await refreshCameraConsents();
-    await refreshPairInvites();
     if (isSuperadmin) {
       await refreshAdminOverview();
     }
@@ -276,7 +276,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> refreshStorageStatus() async {
-    if (FirebaseVaultStorage.isNativeFirebaseReady) {
+    if (FirebaseVaultStorage.isNativeStorageReady) {
       firebaseStorageConfigured = true;
       firebaseBucketName = FirebaseVaultStorage.nativeBucket;
     }
@@ -331,7 +331,12 @@ class AppState extends ChangeNotifier {
         final mood = event['mood']?.toString();
         chats = chats.map((c) {
           if (c.partner.id == uid) {
-            return c.copyWith(partner: c.partner.copyWith(mood: mood));
+            return c.copyWith(
+              partner: c.partner.copyWith(
+                mood: mood,
+                clearMood: mood == null || mood.isEmpty,
+              ),
+            );
           }
           return c;
         }).toList();
@@ -356,17 +361,20 @@ class AppState extends ChangeNotifier {
         );
         notifyListeners();
       } else if (type == 'call_accept') {
-        if (activeCall != null) {
+        final cid = (event['callId'] ?? '').toString();
+        if (activeCall != null && (cid.isEmpty || activeCall!.callId == cid)) {
           activeCall = activeCall!.copyWith(status: 'connected');
           notifyListeners();
         }
       } else if (type == 'call_decline') {
-        if (activeCall != null) {
+        final cid = (event['callId'] ?? '').toString();
+        if (activeCall != null && (cid.isEmpty || activeCall!.callId == cid)) {
           activeCall = activeCall!.copyWith(status: 'declined');
           notifyListeners();
         }
       } else if (type == 'call_end') {
-        if (activeCall != null) {
+        final cid = (event['callId'] ?? '').toString();
+        if (activeCall != null && (cid.isEmpty || activeCall!.callId == cid)) {
           activeCall = activeCall!.copyWith(status: 'ended');
           notifyListeners();
         }
@@ -408,6 +416,19 @@ class AppState extends ChangeNotifier {
         final fromName = (event['fromName'] ?? 'Sherigingiz').toString();
         final myId = currentUser?.id ?? '';
         final iAmTarget = targetId.isNotEmpty && targetId == myId;
+        // SECURITY: Target device must independently verify its own active, unexpired consent
+        // before auto-connecting — never blindly trust requester-supplied autoApproved flags.
+        if (iAmTarget && myCameraGrants[fromId]?.active != true) {
+          cameraSession = CameraSessionState(
+            sessionId: sid,
+            partnerId: fromId,
+            partnerName: fromName,
+            isIncomingRequest: true,
+            status: 'pending',
+          );
+          notifyListeners();
+          return;
+        }
         cameraSession = CameraSessionState(
           sessionId: sid,
           partnerId: fromId,
@@ -415,7 +436,8 @@ class AppState extends ChangeNotifier {
           isIncomingRequest: iAmTarget,
           status: 'approved',
           autoApproved: true,
-          consentUntil: DateTime.tryParse((event['allowedUntil'] ?? '').toString()),
+          consentUntil: myCameraGrants[fromId]?.allowedUntil ??
+              DateTime.tryParse((event['allowedUntil'] ?? '').toString()),
         );
         notifyListeners();
       } else if (type == 'camera_consent_updated') {
@@ -447,6 +469,7 @@ class AppState extends ChangeNotifier {
         final sid = (event['sessionId'] ?? '').toString();
         final b64 = event['frameBase64']?.toString();
         if (cameraSession != null &&
+            !cameraSession!.isIncomingRequest &&
             cameraSession!.sessionId == sid &&
             cameraSession!.status == 'approved' &&
             b64 != null &&
@@ -516,23 +539,29 @@ class AppState extends ChangeNotifier {
     if (currentUser == null) return;
     final partnerId = msg.senderId == currentUser!.id ? msg.receiverId : msg.senderId;
     final list = List<ChatMessage>.from(messagesByPartner[partnerId] ?? const []);
-    if (!list.any((m) => m.id == msg.id)) {
-      list.add(msg);
-      messagesByPartner[partnerId] = list;
-      // Automatically encode & save every message into single encrypted .pomev vault!
-      if (vault.isInitialized) {
-        vault.putMessageJson(msg.id, partnerId, msg.toJson()).then((_) => refreshVaultStats()).catchError((_) {});
-      }
-      if (msg.isHeartbeat && msg.senderId != currentUser!.id) {
-        HapticFeedback.heavyImpact();
-      }
+    final isNew = !list.any((m) => m.id == msg.id);
+    if (!isNew) return;
+
+    list.add(msg);
+    list.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    messagesByPartner[partnerId] = list;
+    // Automatically encode & save every message into single encrypted .pomev vault!
+    if (vault.isInitialized) {
+      vault.putMessageJson(msg.id, partnerId, msg.toJson()).then((_) => refreshVaultStats()).catchError((_) {});
+    }
+    if (msg.isHeartbeat && msg.senderId != currentUser!.id) {
+      HapticFeedback.heavyImpact();
     }
 
     final idx = chats.indexWhere((c) => c.partner.id == partnerId);
     if (idx != -1) {
       final current = chats[idx];
-      final incUnread = msg.senderId == partnerId ? current.unreadCount + 1 : current.unreadCount;
-      chats[idx] = current.copyWith(lastMessage: msg, unreadCount: incUnread);
+      final incUnread =
+          (msg.senderId == partnerId && msg.readAt == null) ? current.unreadCount + 1 : current.unreadCount;
+      final latest = (current.lastMessage == null || !msg.createdAt.isBefore(current.lastMessage!.createdAt))
+          ? msg
+          : current.lastMessage;
+      chats[idx] = current.copyWith(lastMessage: latest, unreadCount: incUnread);
       final updated = chats.removeAt(idx);
       chats.insert(0, updated);
     } else {
@@ -588,10 +617,12 @@ class AppState extends ChangeNotifier {
     backgroundServiceActive = startedBg || await BackgroundLocationManager.isServiceRunning();
 
     // Foreground immediate stream for crisp live UI updates
+    if (!isLoggedIn) return false;
     _fgPositionSub?.cancel();
     _fgLocationTimer?.cancel();
     try {
       final perm = await Geolocator.checkPermission();
+      if (!isLoggedIn) return false;
       if (perm == LocationPermission.always || perm == LocationPermission.whileInUse) {
         _fgPositionSub = Geolocator.getPositionStream(
           locationSettings: const LocationSettings(
@@ -733,19 +764,25 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
     }
 
-    // Step 2: Sync latest from server and encrypt any new records into .pomev
+    // Step 2: Sync latest from server and merge with cached/in-flight messages
     try {
       final (partner, msgs) = useFirebaseOnly
           ? await firebaseBackend.fetchMessages(partnerId)
           : await _api.fetchMessages(partnerId);
-      messagesByPartner[partnerId] = msgs;
+      final mergedMap = <String, ChatMessage>{};
+      for (final existing in messagesByPartner[partnerId] ?? const <ChatMessage>[]) {
+        mergedMap[existing.id] = existing;
+      }
+      for (final incoming in msgs) {
+        mergedMap[incoming.id] = incoming;
+      }
+      final merged = mergedMap.values.toList()..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      messagesByPartner[partnerId] = merged;
       if (partner?.location != null) {
         liveLocations[partner!.id] = partner.location!;
       }
-      if (vault.isInitialized) {
-        for (final m in msgs) {
-          await vault.putMessageJson(m.id, partnerId, m.toJson());
-        }
+      if (vault.isInitialized && msgs.isNotEmpty) {
+        await vault.putMessagesBatch(partnerId, msgs.map((m) => m.toJson()).toList());
         vaultStats = await vault.getStats();
       }
       await markConversationRead(partnerId);
@@ -770,12 +807,15 @@ class AppState extends ChangeNotifier {
     final clientMediaId = 'med_${DateTime.now().millisecondsSinceEpoch}';
 
     String? nativeFirebasePath;
-    if (FirebaseVaultStorage.isNativeFirebaseReady) {
+    if (FirebaseVaultStorage.isNativeStorageReady) {
       nativeFirebasePath = await FirebaseVaultStorage.uploadEncryptedMediaBlob(
         pairKey: pairKey,
         mediaId: clientMediaId,
         encryptedBlob: encryptedBlob,
       );
+    }
+    if (useFirebaseOnly && nativeFirebasePath == null) {
+      throw ApiException('Firebase Storage sozlanmagan — rasm yuklab bo‘lmadi');
     }
 
     final msg = useFirebaseOnly
@@ -813,12 +853,15 @@ class AppState extends ChangeNotifier {
     final clientMediaId = 'med_${DateTime.now().millisecondsSinceEpoch}';
 
     String? nativeFirebasePath;
-    if (FirebaseVaultStorage.isNativeFirebaseReady) {
+    if (FirebaseVaultStorage.isNativeStorageReady) {
       nativeFirebasePath = await FirebaseVaultStorage.uploadEncryptedMediaBlob(
         pairKey: pairKey,
         mediaId: clientMediaId,
         encryptedBlob: encryptedBlob,
       );
+    }
+    if (useFirebaseOnly && nativeFirebasePath == null) {
+      throw ApiException('Firebase Storage sozlanmagan — ovozli xabar yuklab bo‘lmadi');
     }
 
     final msg = useFirebaseOnly
@@ -952,9 +995,12 @@ class AppState extends ChangeNotifier {
 
   /// Restores the single encrypted `pome_vault.pomev` file from Firebase Storage.
   Future<void> restoreVaultFromFirebase() async {
-    if (!vault.isInitialized) await vault.initialize();
+    if (kIsWeb) {
+      throw ApiException('Web brauzerda .pomev fayl tiklash qo‘llab-quvvatlanmaydi');
+    }
+    if (!vault.isInitialized) await vault.initialize(userId: currentUser?.id);
     Uint8List? bytes;
-    if (FirebaseVaultStorage.isNativeFirebaseReady && currentUser != null) {
+    if (FirebaseVaultStorage.isNativeStorageReady && currentUser != null) {
       try {
         bytes = await FirebaseVaultStorage.downloadVaultFile(currentUser!.id);
       } catch (_) {
@@ -967,9 +1013,26 @@ class AppState extends ChangeNotifier {
     if (bytes == null || bytes.isEmpty) {
       throw ApiException('Firebase Storage da .pomev zaxira topilmadi');
     }
-    final file = File(vault.vaultPath);
-    await file.writeAsBytes(bytes, flush: true);
-    await vault.initialize(customFile: file);
+    // Reject truncated or non-POMEV1 backups BEFORE probing (probe initializes empty if < 32B)
+    const pomeMagic = [0x50, 0x4F, 0x4D, 0x45, 0x56, 0x31]; // POMEV1
+    final validMagic = bytes.length >= 32 &&
+        List.generate(pomeMagic.length, (i) => bytes![i] == pomeMagic[i]).every((ok) => ok);
+    if (!validMagic) {
+      throw ApiException('Zaxira fayli shikastlangan yoki POMEV1 formatida emas');
+    }
+    // Validate backup in a temporary file BEFORE overwriting the live vault
+    final liveFile = File(vault.vaultPath);
+    final tempFile = File('${vault.vaultPath}.restore.tmp');
+    await tempFile.writeAsBytes(bytes, flush: true);
+    try {
+      final probe = PomeVaultEngine();
+      await probe.initialize(customFile: tempFile);
+    } catch (e) {
+      if (await tempFile.exists()) await tempFile.delete();
+      throw ApiException('Zaxira faylini ochib bo‘lmadi (boshqa qurilma kaliti yoki shikastlangan fayl)');
+    }
+    await tempFile.rename(liveFile.path);
+    await vault.initialize(customFile: liveFile, userId: currentUser?.id);
     vaultStats = await vault.getStats();
     notifyListeners();
   }
@@ -1122,6 +1185,11 @@ class AppState extends ChangeNotifier {
     bool? active,
   }) async {
     if (useFirebaseOnly) {
+      if (password != null && password.isNotEmpty) {
+        throw ApiException(
+          'Firebase rejimida boshqa foydalanuvchi parolini faqat Firebase Console orqali o‘zgartirish mumkin',
+        );
+      }
       await firebaseBackend.updateUser(
         userId,
         displayName: displayName,
@@ -1233,7 +1301,15 @@ class AppState extends ChangeNotifier {
   }
 
   void declineIncomingCall({required String partnerId, required String callId}) {
-    if (!useFirebaseOnly) {
+    if (useFirebaseOnly) {
+      unawaited(
+        firebaseBackend.endOrDeclineCall(
+          callId: callId,
+          partnerId: partnerId,
+          status: 'declined',
+        ),
+      );
+    } else {
       _api.sendWsEvent({
         'event': 'call_decline',
         'partnerId': partnerId,
@@ -1245,7 +1321,15 @@ class AppState extends ChangeNotifier {
   }
 
   void endActiveCall({required String partnerId, required String callId}) {
-    if (!useFirebaseOnly) {
+    if (useFirebaseOnly) {
+      unawaited(
+        firebaseBackend.endOrDeclineCall(
+          callId: callId,
+          partnerId: partnerId,
+          status: 'ended',
+        ),
+      );
+    } else {
       _api.sendWsEvent({
         'event': 'call_end',
         'partnerId': partnerId,
@@ -1498,25 +1582,45 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) {
+      super.notifyListeners();
+    }
+  }
+
   Future<void> logout() async {
     _fgPositionSub?.cancel();
     _fgLocationTimer?.cancel();
     _wsEventsSub?.cancel();
-    await BackgroundLocationManager.stopOnDevicePowerOff();
-    if (useFirebaseOnly) {
-      await firebaseBackend.logout();
-    } else {
-      await _api.logout();
-    }
+    try {
+      await BackgroundLocationManager.stopTrackingOnLogout();
+    } catch (_) {}
+    try {
+      if (useFirebaseOnly) {
+        await firebaseBackend.logout();
+      } else {
+        await _api.logout();
+      }
+    } catch (_) {}
 
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(kPrefToken);
-    await prefs.remove(kPrefUserId);
+    try {
+      await vault.reset();
+    } catch (_) {}
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(kPrefToken);
+      await prefs.remove(kPrefUserId);
+    } catch (_) {}
 
     token = null;
     currentUser = null;
     backgroundServiceActive = false;
     chats = [];
+    pendingPairInvites = [];
     messagesByPartner.clear();
     liveLocations.clear();
     typingByUser.clear();
@@ -1532,6 +1636,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _fgPositionSub?.cancel();
     _fgLocationTimer?.cancel();
     _wsEventsSub?.cancel();

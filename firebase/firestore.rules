@@ -10,49 +10,98 @@ service cloud.firestore {
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'superadmin';
     }
 
+    function isActiveUser() {
+      return isSignedIn() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true;
+    }
+
     match /users/{userId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && (request.auth.uid == userId || isSuperadmin());
+      allow read: if isSignedIn() && (request.auth.uid == userId || isSuperadmin() || isActiveUser());
+      allow create: if isSignedIn() && (
+        isSuperadmin() ||
+        (request.auth.uid == userId &&
+          request.resource.data.role == 'user' &&
+          request.resource.data.active == true)
+      );
+      allow update: if isSignedIn() && (
+        isSuperadmin() ||
+        (request.auth.uid == userId &&
+          resource.data.active == true &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'active']))
+      );
       allow delete: if isSuperadmin();
     }
 
     match /pairs/{pairId} {
       allow read: if isSignedIn() &&
-        (request.auth.uid in resource.data.participants || isSuperadmin());
+        (isSuperadmin() || (isActiveUser() && request.auth.uid in resource.data.participants));
       allow write: if isSuperadmin();
 
       match /messages/{msgId} {
-        allow read, write: if isSignedIn() &&
+        allow read: if isActiveUser() &&
           request.auth.uid in get(/databases/$(database)/documents/pairs/$(pairId)).data.participants;
+        allow create: if isActiveUser() &&
+          request.auth.uid in get(/databases/$(database)/documents/pairs/$(pairId)).data.participants &&
+          request.resource.data.senderId == request.auth.uid;
+        allow update: if isActiveUser() &&
+          request.auth.uid in get(/databases/$(database)/documents/pairs/$(pairId)).data.participants &&
+          request.resource.data.senderId == resource.data.senderId;
       }
 
       match /typing/{uid} {
-        allow read: if isSignedIn() &&
+        allow read: if isActiveUser() &&
           request.auth.uid in get(/databases/$(database)/documents/pairs/$(pairId)).data.participants;
-        allow write: if isSignedIn() && request.auth.uid == uid;
+        allow write: if isActiveUser() &&
+          request.auth.uid == uid &&
+          request.auth.uid in get(/databases/$(database)/documents/pairs/$(pairId)).data.participants;
       }
     }
 
     match /calls/{callId} {
-      allow create: if isSignedIn() && request.auth.uid in request.resource.data.participants;
-      allow read, update: if isSignedIn() && request.auth.uid in resource.data.participants;
+      allow create: if isActiveUser() &&
+        request.resource.data.callerId == request.auth.uid &&
+        request.auth.uid in request.resource.data.participants &&
+        exists(/databases/$(database)/documents/pairs/$(request.resource.data.pairId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/pairs/$(request.resource.data.pairId)).data.participants;
+      allow read, update: if isActiveUser() &&
+        resource != null &&
+        request.auth.uid in resource.data.participants;
 
       match /{subcol}/{candId} {
-        allow read, write: if isSignedIn() &&
+        allow read, write: if isActiveUser() &&
           request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participants;
       }
     }
 
     match /cameraConsents/{consentId} {
-      allow read, write: if isSignedIn() &&
-        (request.auth.uid in resource.data.participants ||
-         request.auth.uid in request.resource.data.participants);
+      allow read: if isActiveUser() && (
+        isSuperadmin() ||
+        (resource != null && request.auth.uid in resource.data.participants)
+      );
+      allow create, update: if isActiveUser() &&
+        request.resource.data.ownerId == request.auth.uid &&
+        request.auth.uid in request.resource.data.participants &&
+        exists(/databases/$(database)/documents/pairs/$(request.resource.data.pairId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/pairs/$(request.resource.data.pairId)).data.participants;
+      allow delete: if isSuperadmin();
     }
 
     match /cameraSessions/{sessionId} {
-      allow read, write: if isSignedIn() &&
-        (request.auth.uid in resource.data.participants ||
-         request.auth.uid in request.resource.data.participants);
+      allow read: if isActiveUser() &&
+        resource != null &&
+        request.auth.uid in resource.data.participants;
+      allow create: if isActiveUser() &&
+        request.resource.data.requesterId == request.auth.uid &&
+        request.auth.uid in request.resource.data.participants &&
+        exists(/databases/$(database)/documents/pairs/$(request.resource.data.pairId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/pairs/$(request.resource.data.pairId)).data.participants;
+      allow update: if isActiveUser() &&
+        resource != null &&
+        request.auth.uid in resource.data.participants &&
+        (request.resource.data.status != 'approved' ||
+         resource.data.status == 'approved' ||
+         resource.data.targetId == request.auth.uid);
+      allow delete: if isSuperadmin();
     }
   }
 }

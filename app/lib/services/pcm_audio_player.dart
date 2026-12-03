@@ -8,22 +8,34 @@ class PcmAudioPlayer {
   static const MethodChannel _channel = MethodChannel('pome/audio_out');
 
   bool _started = false;
+  bool _starting = false;
 
   bool get isSupported => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 
   Future<void> ensureStarted() async {
-    if (_started || !isSupported) return;
+    if (_started || _starting || !isSupported) return;
+    _starting = true;
     try {
-      await _channel.invokeMethod<bool>('start');
-      _started = true;
-    } catch (_) {}
+      final ok = await _channel.invokeMethod<bool>('start');
+      _started = ok != false;
+    } catch (_) {
+      _started = false;
+    } finally {
+      _starting = false;
+    }
   }
 
   void feed(Uint8List data) {
     if (!isSupported || data.isEmpty) return;
     if (!_started) {
-      _started = true;
-      _channel.invokeMethod<bool>('start').catchError((_) => false);
+      if (!_starting) {
+        ensureStarted().then((_) {
+          if (_started) {
+            _channel.invokeMethod<void>('write', data).catchError((_) {});
+          }
+        });
+      }
+      return;
     }
     _channel.invokeMethod<void>('write', data).catchError((_) {});
   }

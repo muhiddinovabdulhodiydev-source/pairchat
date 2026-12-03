@@ -29,6 +29,12 @@ class FullMapScreen extends StatefulWidget {
 class _FullMapScreenState extends State<FullMapScreen> {
   final MapController _mapController = MapController();
 
+  @override
+  void dispose() {
+    _mapController.dispose();
+    super.dispose();
+  }
+
   LatLng _resolveInitialCenter(AppState state) {
     if (widget.overrideLat != null && widget.overrideLng != null) {
       return LatLng(widget.overrideLat!, widget.overrideLng!);
@@ -247,7 +253,7 @@ class _FullMapScreenState extends State<FullMapScreen> {
             children: [
               if (activePartnerLoc != null)
                 FloatingActionButton.small(
-                  heroTag: 'center_partner',
+                  heroTag: '${widget.embedded ? 'emb' : 'full'}_center_partner',
                   tooltip: 'Sherik joylashuvi',
                   onPressed: () {
                     _mapController.move(
@@ -259,7 +265,7 @@ class _FullMapScreenState extends State<FullMapScreen> {
                 ),
               const SizedBox(height: 10),
               FloatingActionButton.small(
-                heroTag: 'center_me',
+                heroTag: '${widget.embedded ? 'emb' : 'full'}_center_me',
                 tooltip: 'Mening joylashuvim',
                 onPressed: () {
                   if (myLoc != null) {

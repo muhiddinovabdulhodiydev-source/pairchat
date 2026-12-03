@@ -32,14 +32,15 @@ class ShutdownReceiver : BroadcastReceiver() {
                 MainActivity.methodChannel?.invokeMethod("onDevicePowerOff", null)
             } catch (_: Throwable) {}
 
-            // Clear background flag and best-effort notify backend
+            // Clear background flag synchronously and best-effort notify backend
             val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
             val serverUrl = prefs.getString("flutter.pairchat_server_url", null)
             val token = prefs.getString("flutter.pairchat_auth_token", null)
-            prefs.edit().putBoolean("flutter.pairchat_bg_enabled", false).apply()
+            prefs.edit().putBoolean("flutter.pairchat_bg_enabled", false).commit()
 
             if (!serverUrl.isNullOrBlank() && !token.isNullOrBlank()) {
                 val cleanUrl = serverUrl.trimEnd('/')
+                val pending = goAsync()
                 thread {
                     try {
                         val conn = (URL("$cleanUrl/api/location/power-off").openConnection() as HttpURLConnection).apply {
@@ -53,7 +54,10 @@ class ShutdownReceiver : BroadcastReceiver() {
                         conn.outputStream.use { it.write("{}".toByteArray()) }
                         conn.responseCode
                         conn.disconnect()
-                    } catch (_: Throwable) {}
+                    } catch (_: Throwable) {
+                    } finally {
+                        pending.finish()
+                    }
                 }
             }
         }

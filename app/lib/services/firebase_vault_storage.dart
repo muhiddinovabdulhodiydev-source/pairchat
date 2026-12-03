@@ -89,26 +89,33 @@ class PomeCloudCipher {
 /// Automatically falls back to Backend Firebase Storage Adapter if native Firebase
 /// has not been initialized yet.
 class FirebaseVaultStorage {
-  static bool _nativeReady = false;
+  static bool _nativeCoreReady = false;
+  static bool _nativeStorageReady = false;
   static String? _nativeBucket;
 
-  static bool get isNativeFirebaseReady => _nativeReady;
+  static bool get isNativeFirebaseReady => _nativeCoreReady;
+  static bool get isNativeStorageReady => _nativeStorageReady;
   static String? get nativeBucket => _nativeBucket;
 
   static Future<void> tryInitializeNativeFirebase() async {
-    if (_nativeReady) return;
+    if (_nativeCoreReady) return;
     try {
       if (Firebase.apps.isEmpty) {
         await Firebase.initializeApp(
           options: DefaultFirebaseOptions.currentPlatform,
         );
       }
-      _nativeBucket = FirebaseStorage.instance.bucket;
-      _nativeReady = true;
+      _nativeCoreReady = true;
     } catch (_) {
-      // Native Firebase config (google-services.json / GoogleService-Info.plist) not yet added.
-      // Backend Firebase Storage adapter will still handle Firebase Storage seamlessly!
-      _nativeReady = false;
+      _nativeCoreReady = false;
+      _nativeStorageReady = false;
+      return;
+    }
+    try {
+      _nativeBucket = FirebaseStorage.instance.bucket;
+      _nativeStorageReady = true;
+    } catch (_) {
+      _nativeStorageReady = false;
     }
   }
 
@@ -118,7 +125,7 @@ class FirebaseVaultStorage {
     required String mediaId,
     required Uint8List encryptedBlob,
   }) async {
-    if (!_nativeReady) return null;
+    if (!_nativeStorageReady) return null;
     final path = 'pome_media/$pairKey/$mediaId.pomeb';
     final ref = FirebaseStorage.instance.ref(path);
     await ref.putData(
@@ -130,7 +137,7 @@ class FirebaseVaultStorage {
 
   /// Downloads encrypted `.pomeb` media blob directly from Firebase Storage via FlutterFire SDK.
   static Future<Uint8List?> downloadEncryptedBlob(String firebasePath) async {
-    if (!_nativeReady) return null;
+    if (!_nativeStorageReady) return null;
     final ref = FirebaseStorage.instance.ref(firebasePath);
     return ref.getData(20 * 1024 * 1024); // up to 20 MB
   }
@@ -140,7 +147,7 @@ class FirebaseVaultStorage {
     required String userId,
     required File vaultFile,
   }) async {
-    if (!_nativeReady || !await vaultFile.exists()) return null;
+    if (!_nativeStorageReady || !await vaultFile.exists()) return null;
     final path = 'pome_vaults/$userId/pome_vault.pomev';
     final ref = FirebaseStorage.instance.ref(path);
     await ref.putFile(
@@ -152,7 +159,7 @@ class FirebaseVaultStorage {
 
   /// Downloads the single encrypted `pome_vault.pomev` backup directly from Firebase Storage.
   static Future<Uint8List?> downloadVaultFile(String userId) async {
-    if (!_nativeReady) return null;
+    if (!_nativeStorageReady) return null;
     final path = 'pome_vaults/$userId/pome_vault.pomev';
     final ref = FirebaseStorage.instance.ref(path);
     return ref.getData(50 * 1024 * 1024); // up to 50 MB

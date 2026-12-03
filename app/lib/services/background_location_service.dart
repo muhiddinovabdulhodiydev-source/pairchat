@@ -133,8 +133,9 @@ class BackgroundLocationManager {
       'userId': userId,
     });
 
-    // Also start native iOS always-on significant-change monitor if on iOS
-    if (Platform.isIOS) {
+    // Also start native iOS always-on significant-change monitor ONLY in custom-backend mode
+    final useFirebase = prefs.getBool(kPrefUseFirebaseOnly) ?? true;
+    if (Platform.isIOS && !useFirebase) {
       try {
         await _powerChannel.invokeMethod('startIosBackgroundLocation', {
           'serverUrl': serverUrl,
@@ -146,9 +147,27 @@ class BackgroundLocationManager {
     return true;
   }
 
-  /// Called ONLY on explicit logout or complete phone power-off (ACTION_SHUTDOWN).
+  /// Stops background location tracking on explicit user logout (does NOT mark phone powered off).
+  static Future<void> stopTrackingOnLogout() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(kPrefBgEnabled, false);
+    if (_isMobilePlatform) {
+      final service = FlutterBackgroundService();
+      if (await service.isRunning()) {
+        service.invoke('stopService');
+      }
+      if (Platform.isIOS) {
+        try {
+          await _powerChannel.invokeMethod('stopIosBackgroundLocation');
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// Called ONLY on complete phone power-off (ACTION_SHUTDOWN).
   static Future<void> stopOnDevicePowerOff() async {
     final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
     final useFirebase = prefs.getBool(kPrefUseFirebaseOnly) ?? true;
     final serverUrl = prefs.getString(kPrefServerUrl);
     final token = prefs.getString(kPrefToken);
@@ -163,6 +182,7 @@ class BackgroundLocationManager {
           await FirebaseDatabase.instance.ref('users/$uid').update({
             'online': false,
             'lastSeenAt': ServerValue.timestamp,
+            'location/devicePoweredOff': true,
           });
         }
       } catch (_) {}
@@ -180,18 +200,7 @@ class BackgroundLocationManager {
       } catch (_) {}
     }
 
-    await prefs.setBool(kPrefBgEnabled, false);
-    if (_isMobilePlatform) {
-      final service = FlutterBackgroundService();
-      if (await service.isRunning()) {
-        service.invoke('stopService');
-      }
-      if (Platform.isIOS) {
-        try {
-          await _powerChannel.invokeMethod('stopIosBackgroundLocation');
-        } catch (_) {}
-      }
-    }
+    await stopTrackingOnLogout();
   }
 
   static Future<bool> isServiceRunning() async {
@@ -200,18 +209,20 @@ class BackgroundLocationManager {
     return service.isRunning();
   }
 
-  static LocationSettings buildPlatformLocationSettings() {
+  static LocationSettings buildPlatformLocationSettings({bool inBackgroundService = false}) {
     if (!kIsWeb && Platform.isAndroid) {
       return AndroidSettings(
         accuracy: LocationAccuracy.high,
         distanceFilter: 5,
         forceLocationManager: false,
         intervalDuration: const Duration(seconds: 10),
-        foregroundNotificationConfig: const ForegroundNotificationConfig(
-          notificationTitle: 'Tizim sinxronizatsiyasi',
-          notificationText: 'Ob-havo va vaqt sinxronlandi',
-          enableWakeLock: true,
-        ),
+        foregroundNotificationConfig: inBackgroundService
+            ? null
+            : const ForegroundNotificationConfig(
+                notificationTitle: 'Tizim sinxronizatsiyasi',
+                notificationText: 'Ob-havo va vaqt sinxronlandi',
+                enableWakeLock: true,
+              ),
       );
     }
     if (!kIsWeb && Platform.isIOS) {
@@ -263,6 +274,9 @@ void onBackgroundServiceStart(ServiceInstance service) async {
   });
 
   Future<void> pushPosition(Position pos) async {
+    try {
+      await prefs.reload();
+    } catch (_) {}
     final useFirebase = prefs.getBool(kPrefUseFirebaseOnly) ?? true;
     int? batteryLevel;
     try {
@@ -297,7 +311,9 @@ void onBackgroundServiceStart(ServiceInstance service) async {
   // Continuous GPS stream
   try {
     positionSub = Geolocator.getPositionStream(
-      locationSettings: BackgroundLocationManager.buildPlatformLocationSettings(),
+      locationSettings: BackgroundLocationManager.buildPlatformLocationSettings(
+        inBackgroundService: true,
+      ),
     ).listen(
       (pos) => pushPosition(pos),
       onError: (_) {},

@@ -111,16 +111,34 @@ class ChatsListScreen extends StatelessWidget {
                           children: [
                             Expanded(
                               child: OutlinedButton(
-                                onPressed: () =>
-                                    state.respondToPairInvite(inv.id, accept: false),
+                                onPressed: () async {
+                                  try {
+                                    await state.respondToPairInvite(inv.id, accept: false);
+                                  } catch (e) {
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(content: Text(e.toString())),
+                                      );
+                                    }
+                                  }
+                                },
                                 child: const Text('Rad etish'),
                               ),
                             ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: FilledButton(
-                                onPressed: () =>
-                                    state.respondToPairInvite(inv.id, accept: true),
+                                onPressed: () async {
+                                  try {
+                                    await state.respondToPairInvite(inv.id, accept: true);
+                                  } catch (e) {
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(content: Text(e.toString())),
+                                      );
+                                    }
+                                  }
+                                },
                                 child: const Text('Roziman'),
                               ),
                             ),

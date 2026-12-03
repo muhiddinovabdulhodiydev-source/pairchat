@@ -33,7 +33,9 @@ class PairChatApp extends StatefulWidget {
 }
 
 class _PairChatAppState extends State<PairChatApp> with WidgetsBindingObserver {
+  final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
   bool _biometricDialogOpen = false;
+  StealthModeState? _lastStealthMode;
 
   @override
   void initState() {
@@ -51,8 +53,9 @@ class _PairChatAppState extends State<PairChatApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final stealth = context.read<StealthSecurityService>();
     // Zero-second auto-lock: the instant app leaves foreground or screen turns off,
-    // immediately snap back to innocent Calculator disguise!
+    // immediately snap back to innocent Calculator disguise (except during OS biometric prompt).
     if (stealth.autoLockOnPause &&
+        !stealth.isAuthenticating &&
         (state == AppLifecycleState.paused || state == AppLifecycleState.hidden)) {
       stealth.lockToCalculator();
     }
@@ -62,31 +65,34 @@ class _PairChatAppState extends State<PairChatApp> with WidgetsBindingObserver {
     if (_biometricDialogOpen || !stealth.shouldAskToEnableBiometrics) return;
     _biometricDialogOpen = true;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted) return;
-      final choice = await showDialog<bool>(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Barmoq izi / Face ID qo‘yilsinmi?'),
-          content: const Text(
-            'Qurilmangiz barmoq izi / Face ID himoyasini qo‘llab-quvvatlaydi.\n\n'
-            'Agar yoqsangiz, Kalkulyator ekranida "=" tugmasini uzoq bosib turib '
-            'po.me ga tezkor va yashirin kira olasiz (ekranda hech qanday barmoq izi belgisi ko‘rinmaydi).',
+      try {
+        if (!mounted || !context.mounted) return;
+        final choice = await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Barmoq izi / Face ID qo‘yilsinmi?'),
+            content: const Text(
+              'Qurilmangiz barmoq izi / Face ID himoyasini qo‘llab-quvvatlaydi.\n\n'
+              'Agar yoqsangiz, Kalkulyator ekranida "=" tugmasini uzoq bosib turib '
+              'po.me ga tezkor va yashirin kira olasiz (ekranda hech qanday barmoq izi belgisi ko‘rinmaydi).',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Yo‘q, faqat parol'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Ha, barmoq izini yoqish'),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Yo‘q, faqat parol'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Ha, barmoq izini yoqish'),
-            ),
-          ],
-        ),
-      );
-      await stealth.respondToBiometricPrompt(enable: choice == true);
-      _biometricDialogOpen = false;
+        );
+        await stealth.respondToBiometricPrompt(enable: choice == true);
+      } finally {
+        _biometricDialogOpen = false;
+      }
     });
   }
 
@@ -95,6 +101,38 @@ class _PairChatAppState extends State<PairChatApp> with WidgetsBindingObserver {
     final state = context.watch<AppState>();
     final stealth = context.watch<StealthSecurityService>();
     final apple = state.isAppleLiquidGlass;
+
+    // Pop any pushed routes (ChatScreen, FullMapScreen, CallScreen, CameraRequestScreen)
+    // whenever stealth mode locks to calculator or switches to decoy notes!
+    if (_lastStealthMode != stealth.mode) {
+      final prev = _lastStealthMode;
+      _lastStealthMode = stealth.mode;
+      if (prev == StealthModeState.realPome && stealth.mode != StealthModeState.realPome) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final activeCall = state.activeCall;
+          if (activeCall != null) {
+            if (activeCall.isIncoming && activeCall.status == 'ringing') {
+              state.declineIncomingCall(partnerId: activeCall.partnerId, callId: activeCall.callId);
+            } else {
+              state.endActiveCall(partnerId: activeCall.partnerId, callId: activeCall.callId);
+            }
+          }
+          final cam = state.cameraSession;
+          if (cam != null) {
+            if (cam.isIncomingRequest && cam.status == 'pending') {
+              state.declineCameraRequest(partnerId: cam.partnerId, sessionId: cam.sessionId);
+            } else {
+              state.stopCameraSession(
+                partnerId: cam.partnerId,
+                sessionId: cam.sessionId,
+                reason: 'stealth_locked',
+              );
+            }
+          }
+          _navKey.currentState?.popUntil((route) => route.isFirst);
+        });
+      }
+    }
 
     Widget rootScreen;
     if (!stealth.loaded) {
@@ -125,6 +163,7 @@ class _PairChatAppState extends State<PairChatApp> with WidgetsBindingObserver {
     }
 
     return MaterialApp(
+      navigatorKey: _navKey,
       title: 'po.me',
       debugShowCheckedModeBanner: false,
       theme: apple ? LiquidGlassTheme.buildIosTheme() : LiquidGlassTheme.buildAndroidTheme(),

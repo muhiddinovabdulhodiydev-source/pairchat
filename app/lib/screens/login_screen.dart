@@ -37,6 +37,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _submit() async {
     final state = context.read<AppState>();
+    if (state.loading) return;
     final ok = await state.login(
       url: _serverCtrl.text.trim(),
       username: _usernameCtrl.text.trim(),

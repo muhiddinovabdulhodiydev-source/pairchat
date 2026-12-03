@@ -87,11 +87,13 @@ import UIKit
       }
     }
 
-    // If iOS wakes the app in background due to a location event, resume native tracking automatically
+    // If iOS wakes the app in background due to a location event, resume native tracking only if logged in
     if launchOptions?[.location] != nil {
       savedServerUrl = UserDefaults.standard.string(forKey: "pome_native_server_url") ?? ""
       savedToken = UserDefaults.standard.string(forKey: "pome_native_token") ?? ""
-      startNativeBackgroundLocation()
+      if !savedServerUrl.isEmpty && !savedToken.isEmpty {
+        startNativeBackgroundLocation()
+      }
     }
 
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
@@ -182,6 +184,11 @@ import UIKit
   }
 
   private func stopNativeBackgroundLocation() {
+    savedServerUrl = ""
+    savedToken = ""
+    UserDefaults.standard.removeObject(forKey: "pome_native_server_url")
+    UserDefaults.standard.removeObject(forKey: "pome_native_token")
+    locationManager?.allowsBackgroundLocationUpdates = false
     locationManager?.stopUpdatingLocation()
     locationManager?.stopMonitoringSignificantLocationChanges()
   }

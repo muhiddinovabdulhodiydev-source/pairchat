@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -127,53 +128,93 @@ class PomeVaultEngine {
   final Map<String, Uint8List> _ramCache = {}; // LRU-like hot cache for ultra-fast scrolling
   double _lastDecodeMs = 0.0;
   bool _initialized = false;
+  String? _activeUserId;
+  Future<void> _writeQueue = Future.value();
 
   bool get isInitialized => _initialized;
   String get vaultPath => kIsWeb ? 'web-memory://pome_vault.pomev' : (_vaultFile?.path ?? '');
+
+  /// Serializes all mutating vault operations so concurrent writes can never
+  /// corrupt `_dataEndOffset` or truncate the file mid-write.
+  Future<T> _serialized<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _writeQueue = _writeQueue.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
+
+  /// Clears in-memory vault caches on logout so another user never sees stale data.
+  Future<void> reset() async {
+    await _serialized(() async {
+      _index.clear();
+      _ramCache.clear();
+      _webEncryptedFrames.clear();
+      _dataEndOffset = _headerSize;
+      _vaultFile = null;
+      _activeUserId = null;
+      _initialized = false;
+    });
+  }
 
   /// Initializes the single-file `.pomev` vault.
   /// Optional [customFile] and [customMasterKey] allow deterministic unit testing.
   Future<void> initialize({
     File? customFile,
     Uint8List? customMasterKey,
+    String? userId,
   }) async {
-    if (_initialized && customFile == null) return;
+    return _serialized(() async {
+      if (_initialized && customFile == null && userId == _activeUserId) return;
+      _activeUserId = userId;
 
-    if (kIsWeb && customFile == null) {
-      final keyBytes = customMasterKey ??
-          Uint8List.fromList(List<int>.generate(32, (_) => _secureRandom.nextInt(256)));
+      if (kIsWeb && customFile == null) {
+        final keyBytes = customMasterKey ??
+            Uint8List.fromList(List<int>.generate(32, (_) => _secureRandom.nextInt(256)));
+        _masterKey = SecretKey(keyBytes);
+        final saltHash = await Sha256().hash([...keyBytes, ...utf8.encode('pome.v1.mask')]);
+        _obfuscationSalt = Uint8List.fromList(saltHash.bytes);
+        _index.clear();
+        _ramCache.clear();
+        _webEncryptedFrames.clear();
+        _dataEndOffset = _headerSize;
+        _initialized = true;
+        return;
+      }
+
+      if (customFile != null) {
+        _vaultFile = customFile;
+      } else {
+        final dir = await getApplicationSupportDirectory();
+        final vaultDir = Directory('${dir.path}/pome_secure');
+        if (!await vaultDir.exists()) {
+          await vaultDir.create(recursive: true);
+        }
+        final safeUid = userId?.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+        final fileName = (safeUid != null && safeUid.isNotEmpty)
+            ? 'pome_vault_$safeUid.pomev'
+            : 'pome_vault.pomev';
+        _vaultFile = File('${vaultDir.path}/$fileName');
+      }
+
+      final keyBytes = customMasterKey ?? await _loadOrCreateMasterKey();
       _masterKey = SecretKey(keyBytes);
+      // Derive a deterministic domain obfuscation mask from master key via SHA-256
       final saltHash = await Sha256().hash([...keyBytes, ...utf8.encode('pome.v1.mask')]);
       _obfuscationSalt = Uint8List.fromList(saltHash.bytes);
-      _initialized = true;
-      return;
-    }
 
-    if (customFile != null) {
-      _vaultFile = customFile;
-    } else {
-      final dir = await getApplicationSupportDirectory();
-      final vaultDir = Directory('${dir.path}/pome_secure');
-      if (!await vaultDir.exists()) {
-        await vaultDir.create(recursive: true);
+      if (await _vaultFile!.exists() && await _vaultFile!.length() >= _headerSize) {
+        await _loadIndexFromVault();
+      } else {
+        await _initializeEmptyVault();
       }
-      // Single proprietary encrypted binary file for ALL chats, photos & audio!
-      _vaultFile = File('${vaultDir.path}/pome_vault.pomev');
-    }
 
-    final keyBytes = customMasterKey ?? await _loadOrCreateMasterKey();
-    _masterKey = SecretKey(keyBytes);
-    // Derive a deterministic domain obfuscation mask from master key via SHA-256
-    final saltHash = await Sha256().hash([...keyBytes, ...utf8.encode('pome.v1.mask')]);
-    _obfuscationSalt = Uint8List.fromList(saltHash.bytes);
-
-    if (await _vaultFile!.exists() && await _vaultFile!.length() >= _headerSize) {
-      await _loadIndexFromVault();
-    } else {
-      await _initializeEmptyVault();
-    }
-
-    _initialized = true;
+      _initialized = true;
+    });
   }
 
   Future<Uint8List> _loadOrCreateMasterKey() async {
@@ -290,6 +331,7 @@ class PomeVaultEngine {
 
       _dataEndOffset = indexOffset;
       _index.clear();
+      _ramCache.clear();
 
       if (indexLength > 0) {
         await raf.setPosition(indexOffset);
@@ -347,48 +389,121 @@ class PomeVaultEngine {
   }) async {
     if (!_initialized) await initialize();
 
-    // Skip duplicate writes for identical record IDs
-    if (_index.containsKey(id)) {
-      return _index[id]!;
-    }
+    return _serialized(() async {
+      // Skip duplicate writes for identical record IDs
+      if (_index.containsKey(id)) {
+        return _index[id]!;
+      }
 
-    final aad = 'pome.rec.$id.${type.name}';
-    final frame = await encodeFrame(plainBytes, associatedData: aad);
-    final writeOffset = _dataEndOffset;
+      final aad = 'pome.rec.$id.${type.name}';
+      final frame = await encodeFrame(plainBytes, associatedData: aad);
+      final writeOffset = _dataEndOffset;
 
-    final entry = VaultIndexEntry(
-      id: id,
-      type: type,
-      partnerId: partnerId,
-      offset: writeOffset,
-      cipherLength: frame.length,
-      plainLength: plainBytes.length,
-      createdAt: createdAt ?? DateTime.now(),
-      meta: meta,
-    );
+      final entry = VaultIndexEntry(
+        id: id,
+        type: type,
+        partnerId: partnerId,
+        offset: writeOffset,
+        cipherLength: frame.length,
+        plainLength: plainBytes.length,
+        createdAt: createdAt ?? DateTime.now(),
+        meta: meta,
+      );
 
-    if (kIsWeb && _vaultFile == null) {
-      _webEncryptedFrames[id] = frame;
-      _dataEndOffset = writeOffset + frame.length;
-      _index[id] = entry;
+      if (kIsWeb && _vaultFile == null) {
+        _webEncryptedFrames[id] = frame;
+        _dataEndOffset = writeOffset + frame.length;
+        _index[id] = entry;
+        _putRamCache(id, plainBytes);
+        return entry;
+      }
+
+      // Open in random-access read/write append mode to write frame at _dataEndOffset + update index & header
+      final ra = await _vaultFile!.open(mode: FileMode.append);
+      try {
+        await ra.setPosition(writeOffset);
+        await ra.writeFrom(frame);
+        _dataEndOffset = writeOffset + frame.length;
+        _index[id] = entry;
+        await _flushIndexAndHeader(ra);
+      } finally {
+        await ra.close();
+      }
+
       _putRamCache(id, plainBytes);
       return entry;
-    }
+    });
+  }
 
-    // Open in random-access read/write append mode to write frame at _dataEndOffset + update index & header
-    final ra = await _vaultFile!.open(mode: FileMode.append);
-    try {
-      await ra.setPosition(writeOffset);
-      await ra.writeFrom(frame);
-      _dataEndOffset = writeOffset + frame.length;
-      _index[id] = entry;
-      await _flushIndexAndHeader(ra);
-    } finally {
-      await ra.close();
-    }
+  /// Batch-writes multiple JSON messages with a single index flush to avoid O(N²) disk I/O.
+  Future<void> putMessagesBatch(String partnerId, List<Map<String, dynamic>> messages) async {
+    if (messages.isEmpty) return;
+    if (!_initialized) await initialize();
 
-    _putRamCache(id, plainBytes);
-    return entry;
+    await _serialized(() async {
+      final pending = <({
+        String id,
+        Uint8List plainBytes,
+        Uint8List frame,
+        DateTime createdAt,
+      })>[];
+
+      for (final msg in messages) {
+        final rawId = (msg['id'] ?? '').toString();
+        if (rawId.isEmpty) continue;
+        final id = 'msg_$rawId';
+        if (_index.containsKey(id)) continue;
+        final plainBytes = Uint8List.fromList(utf8.encode(jsonEncode(msg)));
+        final aad = 'pome.rec.$id.${VaultRecordType.message.name}';
+        final frame = await encodeFrame(plainBytes, associatedData: aad);
+        final createdAt = DateTime.tryParse((msg['createdAt'] ?? '').toString()) ?? DateTime.now();
+        pending.add((id: id, plainBytes: plainBytes, frame: frame, createdAt: createdAt));
+      }
+
+      if (pending.isEmpty) return;
+
+      if (kIsWeb && _vaultFile == null) {
+        for (final item in pending) {
+          final writeOffset = _dataEndOffset;
+          _webEncryptedFrames[item.id] = item.frame;
+          _dataEndOffset = writeOffset + item.frame.length;
+          _index[item.id] = VaultIndexEntry(
+            id: item.id,
+            type: VaultRecordType.message,
+            partnerId: partnerId,
+            offset: writeOffset,
+            cipherLength: item.frame.length,
+            plainLength: item.plainBytes.length,
+            createdAt: item.createdAt,
+          );
+          _putRamCache(item.id, item.plainBytes);
+        }
+        return;
+      }
+
+      final ra = await _vaultFile!.open(mode: FileMode.append);
+      try {
+        for (final item in pending) {
+          final writeOffset = _dataEndOffset;
+          await ra.setPosition(writeOffset);
+          await ra.writeFrom(item.frame);
+          _dataEndOffset = writeOffset + item.frame.length;
+          _index[item.id] = VaultIndexEntry(
+            id: item.id,
+            type: VaultRecordType.message,
+            partnerId: partnerId,
+            offset: writeOffset,
+            cipherLength: item.frame.length,
+            plainLength: item.plainBytes.length,
+            createdAt: item.createdAt,
+          );
+          _putRamCache(item.id, item.plainBytes);
+        }
+        await _flushIndexAndHeader(ra);
+      } finally {
+        await ra.close();
+      }
+    });
   }
 
   /// O(1) High-Speed Random-Access Decoder:

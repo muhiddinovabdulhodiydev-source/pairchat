@@ -139,19 +139,21 @@ class WebRtcCallService extends ChangeNotifier {
       } catch (_) {}
     };
 
-    pc.onTrack = (event) {
+    pc.onTrack = (event) async {
       if (_disposed) return;
       if (event.streams.isNotEmpty) {
         _remoteStream = event.streams.first;
         remoteRenderer.srcObject = _remoteStream;
       } else if (event.track.kind == 'video' || event.track.kind == 'audio') {
-        _remoteStream?.addTrack(event.track);
+        _remoteStream ??= await createLocalMediaStream('remote');
+        if (_disposed) return;
+        await _remoteStream!.addTrack(event.track);
         remoteRenderer.srcObject = _remoteStream;
       }
       if (event.track.kind == 'video') {
         hasRemoteVideo = true;
       }
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     };
 
     pc.onConnectionState = (state) {
@@ -190,11 +192,13 @@ class WebRtcCallService extends ChangeNotifier {
     required String partnerId,
     required bool video,
   }) async {
+    await hangUp(updateDatabase: false);
     _activeCallId = callId;
     _myUserId = myUserId;
     _partnerId = partnerId;
     error = null;
     _remoteDescriptionSet = false;
+    var settingRemoteDescription = false;
     _pendingRemoteCandidates.clear();
 
     try {
@@ -211,13 +215,12 @@ class WebRtcCallService extends ChangeNotifier {
         'offerToReceiveAudio': true,
         'offerToReceiveVideo': video,
       });
-      await _pc!.setLocalDescription(offer);
-
       final encryptedOffer = await _encryptJson({
         'type': offer.type,
         'sdp': offer.sdp,
       });
 
+      // Write call node BEFORE setLocalDescription so early offerCandidates aren't wiped by set().
       await callRef.set({
         'callId': callId,
         'callerId': myUserId,
@@ -229,6 +232,8 @@ class WebRtcCallService extends ChangeNotifier {
         'e2e': 'POMEB1+DTLS-SRTP',
         'createdAt': ServerValue.timestamp,
       });
+
+      await _pc!.setLocalDescription(offer);
 
       // Notify callee's incoming call inbox
       await _rtdb.ref('userCalls/$partnerId/$callId').set({
@@ -243,32 +248,43 @@ class WebRtcCallService extends ChangeNotifier {
       // Watch for encrypted SDP answer or remote hangup/decline
       _callSub = callRef.onValue.listen((event) async {
         if (_disposed) return;
-        final raw = event.snapshot.value;
-        if (raw is! Map) return;
-        final data = Map<String, dynamic>.from(raw);
-        final status = (data['status'] ?? '').toString();
-        if (status == 'declined' || status == 'ended') {
-          onRemoteEnded?.call();
-          return;
-        }
-        final answerEnc = data['answerEnc']?.toString();
-        if (!_remoteDescriptionSet && answerEnc != null && answerEnc.isNotEmpty) {
-          final dec = await _decryptJson(answerEnc);
-          if (dec != null && _pc != null && !_disposed) {
-            await _pc!.setRemoteDescription(
-              RTCSessionDescription(dec['sdp']?.toString(), dec['type']?.toString()),
-            );
-            _remoteDescriptionSet = true;
-            for (final c in _pendingRemoteCandidates) {
-              await _pc!.addCandidate(c);
-            }
-            _pendingRemoteCandidates.clear();
+        try {
+          final raw = event.snapshot.value;
+          if (raw is! Map) return;
+          final data = Map<String, dynamic>.from(raw);
+          final status = (data['status'] ?? '').toString();
+          if (status == 'declined' || status == 'ended') {
+            onRemoteEnded?.call();
+            return;
           }
-        }
+          final answerEnc = data['answerEnc']?.toString();
+          if (!_remoteDescriptionSet &&
+              !settingRemoteDescription &&
+              answerEnc != null &&
+              answerEnc.isNotEmpty) {
+            settingRemoteDescription = true;
+            try {
+              final dec = await _decryptJson(answerEnc);
+              if (dec != null && _pc != null && !_disposed && !_remoteDescriptionSet) {
+                await _pc!.setRemoteDescription(
+                  RTCSessionDescription(dec['sdp']?.toString(), dec['type']?.toString()),
+                );
+                _remoteDescriptionSet = true;
+                for (final c in _pendingRemoteCandidates) {
+                  await _pc!.addCandidate(c);
+                }
+                _pendingRemoteCandidates.clear();
+              }
+            } finally {
+              settingRemoteDescription = false;
+            }
+          }
+        } catch (_) {}
       }, onError: (_) {});
 
       _listenRemoteCandidates(callRef.child('answerCandidates'));
     } catch (e) {
+      await hangUp(updateDatabase: false);
       error = 'WebRTC ulanish xatosi: $e';
       if (!_disposed) notifyListeners();
     }
@@ -281,6 +297,7 @@ class WebRtcCallService extends ChangeNotifier {
     required String partnerId,
     required bool video,
   }) async {
+    await hangUp(updateDatabase: false);
     _activeCallId = callId;
     _myUserId = myUserId;
     _partnerId = partnerId;
@@ -289,9 +306,6 @@ class WebRtcCallService extends ChangeNotifier {
     _pendingRemoteCandidates.clear();
 
     try {
-      await _ensureRenderers();
-      await _openLocalMedia(video: video);
-
       final callRef = _rtdb.ref('calls/$callId');
       final snap = await callRef.get();
       if (!snap.exists || snap.value is! Map) {
@@ -306,6 +320,9 @@ class WebRtcCallService extends ChangeNotifier {
         if (!_disposed) notifyListeners();
         return;
       }
+
+      await _ensureRenderers();
+      await _openLocalMedia(video: video);
 
       _pc = await _createPeerConnection(
         callRef: callRef,
@@ -345,6 +362,7 @@ class WebRtcCallService extends ChangeNotifier {
 
       _listenRemoteCandidates(callRef.child('offerCandidates'));
     } catch (e) {
+      await hangUp(updateDatabase: false);
       error = 'Qo‘ng‘iroqni qabul qilib bo‘lmadi: $e';
       if (!_disposed) notifyListeners();
     }
@@ -433,9 +451,14 @@ class WebRtcCallService extends ChangeNotifier {
       await _pc?.dispose();
     } catch (_) {}
     _pc = null;
+    if (_renderersReady) {
+      localRenderer.srcObject = null;
+      remoteRenderer.srcObject = null;
+    }
     isConnected = false;
     hasRemoteVideo = false;
     hasLocalVideo = false;
+    if (!_disposed) notifyListeners();
   }
 
   @override

@@ -50,6 +50,7 @@
 	<!-- Continuous background location modes for po.me -->
 	<key>UIBackgroundModes</key>
 	<array>
+		<string>audio</string>
 		<string>location</string>
 		<string>fetch</string>
 		<string>processing</string>

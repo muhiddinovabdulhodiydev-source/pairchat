@@ -164,9 +164,14 @@ class StealthSecurityService extends ChangeNotifier {
     return false;
   }
 
+  /// True while an OS Face ID / BiometricPrompt dialog is active, so
+  /// AppLifecycleState.paused does not auto-lock mid-authentication.
+  bool isAuthenticating = false;
+
   /// Attempts native Fingerprint / Face ID authentication to unlock real `po.me`.
   Future<bool> tryUnlockWithBiometrics() async {
     if (!biometricSupported || !biometricEnabled) return false;
+    isAuthenticating = true;
     try {
       final ok = await _localAuth.authenticate(
         localizedReason: 'Shaxsiy bo‘limni ochish uchun barmoq izi yoki Face ID ni tasdiqlang',
@@ -182,6 +187,8 @@ class StealthSecurityService extends ChangeNotifier {
       return ok;
     } catch (_) {
       return false;
+    } finally {
+      isAuthenticating = false;
     }
   }
 
@@ -192,6 +199,7 @@ class StealthSecurityService extends ChangeNotifier {
     await prefs.setBool(_kBiometricPrompted, true);
 
     if (enable && biometricSupported) {
+      isAuthenticating = true;
       try {
         final verified = await _localAuth.authenticate(
           localizedReason: 'Barmoq izi / Face ID himoyasini yoqishni tasdiqlang',
@@ -202,6 +210,8 @@ class StealthSecurityService extends ChangeNotifier {
       } catch (_) {
         biometricEnabled = false;
         await prefs.setBool(_kBiometricEnabled, false);
+      } finally {
+        isAuthenticating = false;
       }
     } else {
       biometricEnabled = false;
@@ -213,11 +223,18 @@ class StealthSecurityService extends ChangeNotifier {
   Future<void> setBiometricEnabled(bool value) async {
     final prefs = await SharedPreferences.getInstance();
     if (value && biometricSupported) {
-      final ok = await _localAuth.authenticate(
-        localizedReason: 'Barmoq izini yoqish uchun tasdiqlang',
-        options: const AuthenticationOptions(biometricOnly: true, stickyAuth: true),
-      );
-      biometricEnabled = ok;
+      isAuthenticating = true;
+      try {
+        final ok = await _localAuth.authenticate(
+          localizedReason: 'Barmoq izini yoqish uchun tasdiqlang',
+          options: const AuthenticationOptions(biometricOnly: true, stickyAuth: true),
+        );
+        biometricEnabled = ok;
+      } catch (_) {
+        biometricEnabled = false;
+      } finally {
+        isAuthenticating = false;
+      }
     } else {
       biometricEnabled = false;
     }
@@ -239,10 +256,16 @@ class StealthSecurityService extends ChangeNotifier {
     if (r == d) {
       throw Exception('po.me paroli va 1-chi (chalg‘ituvchi) parol bir xil bo‘lishi mumkin emas');
     }
+    final prevReal = realPin;
+    await SecureStore.write(_kRealPin, r);
+    try {
+      await SecureStore.write(_kDecoyPin, d);
+    } catch (_) {
+      await SecureStore.write(_kRealPin, prevReal);
+      rethrow;
+    }
     realPin = r;
     decoyPin = d;
-    await SecureStore.write(_kRealPin, realPin);
-    await SecureStore.write(_kDecoyPin, decoyPin);
     notifyListeners();
   }
 

@@ -53,7 +53,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     final partner = state.chats.first.partner;
     final grant = state.myCameraGrants[partner.id];
     if (grant?.active == true) return;
-    if (grant == null || _promptedConsentPartners.contains(partner.id)) return;
+    if (_promptedConsentPartners.contains(partner.id)) return;
 
     _promptedConsentPartners.add(partner.id);
     _consentPromptOpen = true;

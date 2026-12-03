@@ -169,6 +169,7 @@ class FirebaseBackendService {
         }
         final token = (await cred.user!.getIdToken(true)) ?? cred.user!.uid;
         await _createSuperadminProfile(cred.user!.uid);
+        await _markOnlineWithDisconnect(cred.user!.uid);
         _currentUserId = cred.user!.uid;
         final snap = await _rtdb.ref('users/${cred.user!.uid}').get();
         return (token, _userFromMap(cred.user!.uid, _asMap(snap.value)).copyWith(online: true));
@@ -255,11 +256,47 @@ class FirebaseBackendService {
     await user.updatePassword(newPassword);
   }
 
+  void _emit(Map<String, dynamic> event) {
+    if (!_eventsController.isClosed) {
+      _eventsController.add(event);
+    }
+  }
+
+  String _requireUid() {
+    final uid = _auth.currentUser?.uid;
+    if (uid == null) {
+      throw ApiException('Avtorizatsiya talab qilinadi');
+    }
+    return uid;
+  }
+
   Future<UserModel> updateMood(String? mood) async {
-    final uid = _auth.currentUser!.uid;
+    final uid = _requireUid();
     await _rtdb.ref('users/$uid/mood').set(mood);
     final snap = await _rtdb.ref('users/$uid').get();
     return _userFromMap(uid, _asMap(snap.value));
+  }
+
+  /// Ends or declines a WebRTC/Firebase call in Realtime Database and clears both users' inboxes.
+  Future<void> endOrDeclineCall({
+    required String callId,
+    required String partnerId,
+    String status = 'ended',
+  }) async {
+    final myId = _auth.currentUser?.uid;
+    if (myId == null || callId.isEmpty) return;
+    try {
+      await _rtdb.ref('calls/$callId').update({
+        'status': status,
+        'endedAt': ServerValue.timestamp,
+      });
+    } catch (_) {}
+    try {
+      await _rtdb.ref('userCalls/$myId/$callId').remove();
+    } catch (_) {}
+    try {
+      await _rtdb.ref('userCalls/$partnerId/$callId').remove();
+    } catch (_) {}
   }
 
   // ==================== REALTIME LISTENERS ====================
@@ -267,13 +304,15 @@ class FirebaseBackendService {
   Future<void> startRealtimeListeners(String myUserId) async {
     stopRealtimeListeners();
     _currentUserId = myUserId;
+    final listenStartMs = DateTime.now().millisecondsSinceEpoch;
 
-    // 1. Incoming WebRTC calls
+    // 1. Incoming WebRTC calls (added, updated, or cancelled by caller)
+    final userCallsRef = _rtdb.ref('userCalls/$myUserId');
     _subs.add(
-      _rtdb.ref('userCalls/$myUserId').onChildAdded.listen((ev) {
+      userCallsRef.onChildAdded.listen((ev) {
         final d = _asMap(ev.snapshot.value);
         if (d.isEmpty || d['status'] != 'ringing') return;
-        _eventsController.add({
+        _emit({
           'event': 'call_invite',
           'callId': (d['callId'] ?? ev.snapshot.key ?? '').toString(),
           'fromUserId': (d['callerId'] ?? '').toString(),
@@ -282,41 +321,60 @@ class FirebaseBackendService {
         });
       }, onError: (_) {}),
     );
+    _subs.add(
+      userCallsRef.onChildChanged.listen((ev) {
+        final d = _asMap(ev.snapshot.value);
+        final st = (d['status'] ?? '').toString();
+        final cid = (d['callId'] ?? ev.snapshot.key ?? '').toString();
+        if (st == 'ended' || st == 'declined') {
+          _emit({'event': st == 'declined' ? 'call_decline' : 'call_end', 'callId': cid});
+        }
+      }, onError: (_) {}),
+    );
+    _subs.add(
+      userCallsRef.onChildRemoved.listen((ev) {
+        final cid = ev.snapshot.key ?? '';
+        if (cid.isNotEmpty) {
+          _emit({'event': 'call_end', 'callId': cid});
+        }
+      }, onError: (_) {}),
+    );
 
     // 1b. Incoming & active foreground-only camera sessions over Realtime DB
     _subs.add(
       _rtdb.ref('userCameraSessions/$myUserId').onChildAdded.listen((ev) {
         final sid = ev.snapshot.key ?? '';
         if (sid.isEmpty) return;
-        _watchCameraSession(sid, myUserId);
+        _watchCameraSession(sid, myUserId, listenStartMs: listenStartMs);
       }, onError: (_) {}),
     );
 
     // 2. Subscribe to existing & newly created pairs' presence, live GPS, typing & E2E messages
+    final userPairsRef = _rtdb.ref('userPairs/$myUserId');
     _subs.add(
-      _rtdb.ref('userPairs/$myUserId').onChildAdded.listen((ev) {
+      userPairsRef.onChildAdded.listen((ev) {
         final partnerId = ev.snapshot.key ?? '';
         if (partnerId.isEmpty || _watchedPartners.contains(partnerId)) return;
         _watchedPartners.add(partnerId);
+        final partnerSubs = <StreamSubscription<dynamic>>[];
+        _partnerSubs[partnerId] = partnerSubs;
         final pk = pairKeyOf(myUserId, partnerId);
 
         // Partner user node (presence + live location + mood)
-        _subs.add(
+        partnerSubs.add(
           _rtdb.ref('users/$partnerId').onValue.listen((ev) {
             if (!ev.snapshot.exists) return;
             final u = _userFromMap(partnerId, _asMap(ev.snapshot.value));
-            _eventsController.add({
+            _emit({
               'event': 'presence',
               'userId': u.id,
               'online': u.online,
               'lastSeenAt': u.lastSeenAt?.toIso8601String(),
             });
-            if (u.mood != null) {
-              _eventsController.add({'event': 'mood_update', 'userId': u.id, 'mood': u.mood});
-            }
+            _emit({'event': 'mood_update', 'userId': u.id, 'mood': u.mood});
             if (u.location != null) {
               final l = u.location!;
-              _eventsController.add({
+              _emit({
                 'event': 'location_update',
                 'location': {
                   'userId': l.userId,
@@ -335,20 +393,39 @@ class FirebaseBackendService {
           }, onError: (_) {}),
         );
 
-        // Pair messages stream
-        _subs.add(
-          _rtdb.ref('messages/$pk').limitToLast(40).onChildAdded.listen((ev) async {
+        // Pair messages stream (new messages since listener start + real-time read receipts)
+        partnerSubs.add(
+          _rtdb
+              .ref('messages/$pk')
+              .orderByChild('createdAt')
+              .startAt(listenStartMs - 5000)
+              .onChildAdded
+              .listen((ev) async {
             final id = ev.snapshot.key ?? '';
             if (id.isEmpty) return;
             final msg = await _messageFromMap(id, _asMap(ev.snapshot.value), myUserId, partnerId);
-            _eventsController.add({'event': 'message', 'message': msg.toJson()});
+            _emit({'event': 'message', 'message': msg.toJson()});
+          }, onError: (_) {}),
+        );
+        partnerSubs.add(
+          _rtdb.ref('messages/$pk').limitToLast(40).onChildChanged.listen((ev) {
+            final id = ev.snapshot.key ?? '';
+            if (id.isEmpty) return;
+            final d = _asMap(ev.snapshot.value);
+            if (d['readAt'] != null && d['senderId'] == myUserId) {
+              _emit({
+                'event': 'messages_read',
+                'byUserId': partnerId,
+                'messageIds': [id],
+              });
+            }
           }, onError: (_) {}),
         );
 
         // Typing indicator
-        _subs.add(
+        partnerSubs.add(
           _rtdb.ref('typing/$pk/$partnerId').onValue.listen((ev) {
-            _eventsController.add({
+            _emit({
               'event': 'typing',
               'userId': partnerId,
               'isTyping': ev.snapshot.value == true,
@@ -359,7 +436,7 @@ class FirebaseBackendService {
         // Real-time Firebase camera consent sync (both directions)
         void emitConsent(String ownerId, String granteeId, DataSnapshot snap) {
           final consent = snap.exists ? _consentFromMap(partnerId, _asMap(snap.value)) : null;
-          _eventsController.add({
+          _emit({
             'event': 'camera_consent_updated',
             'ownerId': ownerId,
             'granteeId': granteeId,
@@ -375,13 +452,13 @@ class FirebaseBackendService {
           });
         }
 
-        _subs.add(
+        partnerSubs.add(
           _rtdb.ref('cameraConsents/${myUserId}_$partnerId').onValue.listen(
                 (ev) => emitConsent(myUserId, partnerId, ev.snapshot),
                 onError: (_) {},
               ),
         );
-        _subs.add(
+        partnerSubs.add(
           _rtdb.ref('cameraConsents/${partnerId}_$myUserId').onValue.listen(
                 (ev) => emitConsent(partnerId, myUserId, ev.snapshot),
                 onError: (_) {},
@@ -389,61 +466,100 @@ class FirebaseBackendService {
         );
       }, onError: (_) {}),
     );
+    _subs.add(
+      userPairsRef.onChildRemoved.listen((ev) {
+        final partnerId = ev.snapshot.key ?? '';
+        if (partnerId.isEmpty) return;
+        _watchedPartners.remove(partnerId);
+        final subs = _partnerSubs.remove(partnerId);
+        if (subs != null) {
+          for (final s in subs) {
+            s.cancel();
+          }
+        }
+      }, onError: (_) {}),
+    );
   }
 
   final Set<String> _watchedPartners = {};
-  final Set<String> _watchedCameraSessions = {};
+  final Map<String, List<StreamSubscription<dynamic>>> _partnerSubs = {};
+  final Map<String, StreamSubscription<dynamic>> _cameraSessionSubs = {};
 
-  void _watchCameraSession(String sid, String myUserId) {
-    if (_watchedCameraSessions.contains(sid)) return;
-    _watchedCameraSessions.add(sid);
+  void _unwatchCameraSession(String sid, String myUserId, {bool removeInbox = false}) {
+    final sub = _cameraSessionSubs.remove(sid);
+    sub?.cancel();
+    if (removeInbox) {
+      unawaited(_rtdb.ref('userCameraSessions/$myUserId/$sid').remove().catchError((_) {}));
+    }
+  }
+
+  void _watchCameraSession(String sid, String myUserId, {int? listenStartMs}) {
+    if (_cameraSessionSubs.containsKey(sid)) return;
     String lastStatus = '';
     int lastFrameSeq = -1;
     int lastAudioSeq = -1;
     int lastLensSeq = -1;
-    _subs.add(
-      _rtdb.ref('cameraSessions/$sid').onValue.listen((ev) {
-        if (!ev.snapshot.exists) return;
-        final d = _asMap(ev.snapshot.value);
-        final status = (d['status'] ?? '').toString();
-        final targetId = (d['targetId'] ?? '').toString();
-        final requesterId = (d['requesterId'] ?? '').toString();
-        final requesterName = (d['requesterName'] ?? 'Sherigingiz').toString();
+    final sub = _rtdb.ref('cameraSessions/$sid').onValue.listen((ev) {
+      if (!ev.snapshot.exists) {
+        _unwatchCameraSession(sid, myUserId, removeInbox: true);
+        return;
+      }
+      final d = _asMap(ev.snapshot.value);
+      final status = (d['status'] ?? '').toString();
+      final targetId = (d['targetId'] ?? '').toString();
+      final requesterId = (d['requesterId'] ?? '').toString();
+      final requesterName = (d['requesterName'] ?? 'Sherigingiz').toString();
 
-        if (status != lastStatus) {
-          lastStatus = status;
-          if (status == 'pending' && targetId == myUserId) {
-            _eventsController.add({
-              'event': 'camera_request',
-              'sessionId': sid,
-              'fromUserId': requesterId,
-              'fromName': requesterName,
-            });
-          } else if (status == 'approved' && d['autoApproved'] == true && targetId == myUserId) {
-            _eventsController.add({
-              'event': 'camera_auto_connect',
-              'sessionId': sid,
-              'targetId': targetId,
-              'fromUserId': requesterId,
-              'fromName': requesterName,
-            });
-          } else if (status == 'approved') {
-            _eventsController.add({'event': 'camera_accept', 'sessionId': sid});
-          } else if (status == 'declined') {
-            _eventsController.add({'event': 'camera_decline', 'sessionId': sid});
-          } else if (status == 'stopped') {
-            _eventsController.add({
-              'event': 'camera_stop',
-              'sessionId': sid,
-              'reason': (d['stopReason'] ?? 'user_stopped').toString(),
-            });
-          }
+      // Ignore and clean up stale/already-finished sessions from prior logins
+      final createdAtMs = (d['createdAt'] as num?)?.toInt();
+      final isStale = listenStartMs != null &&
+          createdAtMs != null &&
+          (listenStartMs - createdAtMs) > 3 * 60 * 1000;
+      if (lastStatus.isEmpty && (status == 'stopped' || status == 'declined' || isStale)) {
+        _unwatchCameraSession(sid, myUserId, removeInbox: true);
+        return;
+      }
+
+      if (status != lastStatus) {
+        lastStatus = status;
+        if (status == 'pending' && targetId == myUserId) {
+          _emit({
+            'event': 'camera_request',
+            'sessionId': sid,
+            'fromUserId': requesterId,
+            'fromName': requesterName,
+          });
+        } else if (status == 'approved' && d['autoApproved'] == true && targetId == myUserId) {
+          _emit({
+            'event': 'camera_auto_connect',
+            'sessionId': sid,
+            'targetId': targetId,
+            'fromUserId': requesterId,
+            'fromName': requesterName,
+          });
+        } else if (status == 'approved') {
+          _emit({'event': 'camera_accept', 'sessionId': sid});
+        } else if (status == 'declined') {
+          _emit({'event': 'camera_decline', 'sessionId': sid});
+          _unwatchCameraSession(sid, myUserId, removeInbox: true);
+          return;
+        } else if (status == 'stopped') {
+          _emit({
+            'event': 'camera_stop',
+            'sessionId': sid,
+            'reason': (d['stopReason'] ?? 'user_stopped').toString(),
+          });
+          _unwatchCameraSession(sid, myUserId, removeInbox: true);
+          return;
         }
+      }
 
+      // Only the requester (viewer) needs incoming video/audio frames — avoids self-echo on target
+      if (requesterId == myUserId) {
         final fSeq = (d['frameSeq'] as num?)?.toInt() ?? -1;
         if (fSeq > lastFrameSeq && d['frameBase64'] != null) {
           lastFrameSeq = fSeq;
-          _eventsController.add({
+          _emit({
             'event': 'camera_frame',
             'sessionId': sid,
             'frameBase64': d['frameBase64'].toString(),
@@ -452,23 +568,24 @@ class FirebaseBackendService {
         final aSeq = (d['audioSeq'] as num?)?.toInt() ?? -1;
         if (aSeq > lastAudioSeq && d['audioBase64'] != null) {
           lastAudioSeq = aSeq;
-          _eventsController.add({
+          _emit({
             'event': 'camera_audio',
             'sessionId': sid,
             'audioBase64': d['audioBase64'].toString(),
           });
         }
-        final lSeq = (d['lensSeq'] as num?)?.toInt() ?? -1;
-        if (lSeq > lastLensSeq && d['requestedLens'] != null && targetId == myUserId) {
-          lastLensSeq = lSeq;
-          _eventsController.add({
-            'event': 'camera_switch',
-            'sessionId': sid,
-            'lens': d['requestedLens'].toString(),
-          });
-        }
-      }, onError: (_) {}),
-    );
+      }
+      final lSeq = (d['lensSeq'] as num?)?.toInt() ?? -1;
+      if (lSeq > lastLensSeq && d['requestedLens'] != null && targetId == myUserId) {
+        lastLensSeq = lSeq;
+        _emit({
+          'event': 'camera_switch',
+          'sessionId': sid,
+          'lens': d['requestedLens'].toString(),
+        });
+      }
+    }, onError: (_) {});
+    _cameraSessionSubs[sid] = sub;
   }
 
   Future<void> requestCameraSession({
@@ -495,6 +612,10 @@ class FirebaseBackendService {
   Future<void> updateCameraSession(String sessionId, Map<String, dynamic> patch) async {
     try {
       await _rtdb.ref('cameraSessions/$sessionId').update(patch);
+      final st = patch['status']?.toString();
+      if ((st == 'stopped' || st == 'declined') && _currentUserId != null) {
+        _unwatchCameraSession(sessionId, _currentUserId!, removeInbox: true);
+      }
     } catch (_) {}
   }
 
@@ -503,8 +624,17 @@ class FirebaseBackendService {
       s.cancel();
     }
     _subs.clear();
+    for (final list in _partnerSubs.values) {
+      for (final s in list) {
+        s.cancel();
+      }
+    }
+    _partnerSubs.clear();
     _watchedPartners.clear();
-    _watchedCameraSessions.clear();
+    for (final s in _cameraSessionSubs.values) {
+      s.cancel();
+    }
+    _cameraSessionSubs.clear();
   }
 
   // ==================== CHATS & E2E MESSAGES ====================
@@ -520,22 +650,31 @@ class FirebaseBackendService {
       if (!pSnap.exists) continue;
       final partner = _userFromMap(partnerId, _asMap(pSnap.value));
       final pk = pairKeyOf(myId, partnerId);
-      final lastSnap = await _rtdb.ref('messages/$pk').limitToLast(1).get();
+      final lastSnap = await _rtdb.ref('messages/$pk').limitToLast(40).get();
       ChatMessage? lastMsg;
+      int unreadCount = 0;
       if (lastSnap.exists && lastSnap.value is Map) {
-        final map = _asMap(lastSnap.value);
-        if (map.isNotEmpty) {
-          final first = map.entries.first;
-          lastMsg = await _messageFromMap(first.key, _asMap(first.value), myId, partnerId);
+        final entries = _asMap(lastSnap.value).entries.toList();
+        final decoded = <ChatMessage>[];
+        for (final e in entries) {
+          final raw = _asMap(e.value);
+          if (raw['senderId'] == partnerId && raw['readAt'] == null) {
+            unreadCount++;
+          }
+          decoded.add(await _messageFromMap(e.key, raw, myId, partnerId));
+        }
+        decoded.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+        if (decoded.isNotEmpty) {
+          lastMsg = decoded.last;
         }
       }
-      out.add(ChatSummary(partner: partner, lastMessage: lastMsg, unreadCount: 0));
+      out.add(ChatSummary(partner: partner, lastMessage: lastMsg, unreadCount: unreadCount));
     }
     return out;
   }
 
   Future<(UserModel?, List<ChatMessage>)> fetchMessages(String partnerId) async {
-    final myId = _auth.currentUser!.uid;
+    final myId = _requireUid();
     final pSnap = await _rtdb.ref('users/$partnerId').get();
     final partner = pSnap.exists ? _userFromMap(partnerId, _asMap(pSnap.value)) : null;
     final pk = pairKeyOf(myId, partnerId);
@@ -562,7 +701,7 @@ class FirebaseBackendService {
     String? firebasePath,
     int? durationSec,
   }) async {
-    final myId = _auth.currentUser!.uid;
+    final myId = _requireUid();
     final pk = pairKeyOf(myId, partnerId);
     final textEnc = await _encryptText(text, myId, partnerId);
     final now = DateTime.now();
@@ -639,7 +778,7 @@ class FirebaseBackendService {
     int? battery,
     bool isBackground = false,
   }) async {
-    final myId = _auth.currentUser!.uid;
+    final myId = _requireUid();
     final now = DateTime.now();
     await _rtdb.ref('users/$myId/location').set({
       'lat': lat,
@@ -772,6 +911,8 @@ class FirebaseBackendService {
         final pk = pairKeyOf(userId, partnerId);
         await _rtdb.ref('userPairs/$partnerId/$userId').remove();
         await _rtdb.ref('pairs/$pk').remove();
+        await _rtdb.ref('cameraConsents/${userId}_$partnerId').remove();
+        await _rtdb.ref('cameraConsents/${partnerId}_$userId').remove();
       }
       await _rtdb.ref('userPairs/$userId').remove();
     }
@@ -807,6 +948,8 @@ class FirebaseBackendService {
       if (a.isNotEmpty && b.isNotEmpty) {
         await _rtdb.ref('userPairs/$a/$b').remove();
         await _rtdb.ref('userPairs/$b/$a').remove();
+        await _rtdb.ref('cameraConsents/${a}_$b').remove();
+        await _rtdb.ref('cameraConsents/${b}_$a').remove();
       }
     }
     await _rtdb.ref('pairs/$pairId').remove();
@@ -847,7 +990,7 @@ class FirebaseBackendService {
   }
 
   Future<CameraConsentState> grantCameraConsent(String partnerId, {int days = 365}) async {
-    final myId = _auth.currentUser!.uid;
+    final myId = _requireUid();
     final now = DateTime.now();
     final exp = now.add(Duration(days: days));
     await _rtdb.ref('cameraConsents/${myId}_$partnerId').set({
@@ -870,7 +1013,7 @@ class FirebaseBackendService {
   }
 
   Future<void> revokeCameraConsent(String partnerId) async {
-    final myId = _auth.currentUser!.uid;
+    final myId = _requireUid();
     await _rtdb.ref('cameraConsents/${myId}_$partnerId').update({
       'status': 'revoked',
       'revokedAt': ServerValue.timestamp,

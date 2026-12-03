@@ -27,46 +27,65 @@ class MainActivity : FlutterFragmentActivity() {
     private var audioThread: HandlerThread? = null
     private var audioHandler: Handler? = null
 
-    private fun startPcmAudio() {
-        if (audioTrack != null) return
-        if (audioHandler == null) {
-            val thread = HandlerThread("pome-pcm-audio")
-            thread.start()
-            audioThread = thread
-            audioHandler = Handler(thread.looper)
+    private fun ensureAudioHandler(): Handler {
+        val existing = audioHandler
+        if (existing != null) return existing
+        val thread = HandlerThread("pome-pcm-audio")
+        thread.start()
+        audioThread = thread
+        val h = Handler(thread.looper)
+        audioHandler = h
+        return h
+    }
+
+    private fun startPcmAudioSync(): Boolean {
+        if (audioTrack != null) return true
+        return try {
+            val sampleRate = 16000
+            val minBuf = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            if (minBuf <= 0) return false
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(minBuf * 4)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            track.play()
+            audioTrack = track
+            true
+        } catch (_: Exception) {
+            audioTrack = null
+            false
         }
-        val sampleRate = 16000
-        val minBuf = AudioTrack.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        )
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(minBuf * 4)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-        track.play()
-        audioTrack = track
+    }
+
+    private fun startPcmAudio(onComplete: (Boolean) -> Unit) {
+        ensureAudioHandler().post {
+            val ok = startPcmAudioSync()
+            runOnUiThread { onComplete(ok) }
+        }
     }
 
     private fun writePcmAudio(data: ByteArray) {
         if (data.isEmpty()) return
-        startPcmAudio()
-        audioHandler?.post {
+        ensureAudioHandler().post {
             try {
+                if (audioTrack == null && !startPcmAudioSync()) return@post
                 audioTrack?.write(data, 0, data.size)
             } catch (_: Exception) {
             }
@@ -106,8 +125,7 @@ class MainActivity : FlutterFragmentActivity() {
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 "start" -> {
-                    startPcmAudio()
-                    result.success(true)
+                    startPcmAudio { ok -> result.success(ok) }
                 }
                 "write" -> {
                     val data = call.arguments as? ByteArray
@@ -124,6 +142,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        methodChannel = null
         stopPcmAudio()
         audioThread?.quitSafely()
         audioThread = null

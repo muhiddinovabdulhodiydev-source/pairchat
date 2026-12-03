@@ -217,6 +217,10 @@ class _CameraRequestScreenState extends State<CameraRequestScreen>
           await state.grantCameraConsent(widget.partner.id, days: 365);
         } catch (_) {}
       }
+      if (!mounted || !_isForeground || _closed) {
+        await _disposeCameraOnly();
+        return;
+      }
       if (notifyServer) {
         state.approveCameraRequest(
           partnerId: widget.partner.id,
@@ -284,15 +288,19 @@ class _CameraRequestScreenState extends State<CameraRequestScreen>
       await _initControllerForIndex(_selectedCameraIndex);
 
       if (mounted && _approved && _isForeground) {
-        setState(() => _initializingCamera = false);
         _startForegroundFrameStreaming();
       }
     } catch (e) {
       if (mounted) {
         setState(() {
-          _initializingCamera = false;
           _cameraError = 'Kamerani almashtirib bo‘lmadi.';
         });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _initializingCamera = false);
+      } else {
+        _initializingCamera = false;
       }
     }
   }
@@ -782,12 +790,20 @@ class _CameraRequestScreenState extends State<CameraRequestScreen>
 
   Widget _buildBottomControls(bool isApprovedView) {
     if (widget.isIncomingRequest && !_approved) {
-      // Ruxsat so'rash ekranida pastki tugmalar yo'q
-      return const SizedBox.shrink();
+      return Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          _circleButton(
+            icon: Icons.close_rounded,
+            label: 'Rad etish',
+            color: Colors.redAccent,
+            onTap: _declineRequest,
+          ),
+        ],
+      );
     }
 
     if (widget.isIncomingRequest && _approved) {
-      // Faqat pauza va kamera almashtirish — "To'xtatish" yo'q
       return Row(
         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         children: [
@@ -804,11 +820,16 @@ class _CameraRequestScreenState extends State<CameraRequestScreen>
             color: _paused ? Colors.orangeAccent : Colors.white24,
             onTap: _togglePause,
           ),
+          _circleButton(
+            icon: Icons.call_end_rounded,
+            label: 'To‘xtatish',
+            color: Colors.redAccent,
+            onTap: () => _stopAndClose(),
+          ),
         ],
       );
     }
 
-    // Requester uchun — faqat kamera almashtirish
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
       children: [
@@ -819,6 +840,12 @@ class _CameraRequestScreenState extends State<CameraRequestScreen>
             color: Colors.white24,
             onTap: _requestRemoteLens,
           ),
+        _circleButton(
+          icon: Icons.call_end_rounded,
+          label: isApprovedView ? 'Yopish' : 'Bekor qilish',
+          color: Colors.redAccent,
+          onTap: () => _stopAndClose(),
+        ),
       ],
     );
   }
