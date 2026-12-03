@@ -243,9 +243,15 @@ class AppState extends ChangeNotifier {
       await prefs.setString(kPrefToken, tok);
       await prefs.setString(kPrefUserId, user.id);
 
-      await _postLoginSetup();
+      // Open HomeShell immediately without blocking on slow background/location setup
+      loading = false;
+      notifyListeners();
+
+      unawaited(_postLoginSetup());
       return true;
     } catch (e) {
+      token = null;
+      currentUser = null;
       errorMessage = e.toString();
       return false;
     } finally {
@@ -259,7 +265,9 @@ class AppState extends ChangeNotifier {
       await vault.initialize(userId: currentUser?.id);
       vaultStats = await vault.getStats();
     } catch (_) {}
-    await refreshStorageStatus();
+    try {
+      await refreshStorageStatus();
+    } catch (_) {}
     _listenToWebSocket();
     await refreshChats();
     await refreshCameraConsents();
@@ -272,7 +280,8 @@ class AppState extends ChangeNotifier {
     if (isSuperadmin) {
       await refreshAdminOverview();
     }
-    await startLocationTracking(requestPermissions: false);
+    // Never block login on GPS/background-service startup
+    unawaited(startLocationTracking(requestPermissions: false).catchError((_) => false));
   }
 
   Future<void> refreshStorageStatus() async {
@@ -606,6 +615,17 @@ class AppState extends ChangeNotifier {
     if (requestPermissions) {
       final granted = await BackgroundLocationManager.requestAlwaysLocationPermissions();
       if (!granted) return false;
+    } else {
+      // On Android 14+, starting a location foreground service without granted permission
+      // throws SecurityException — only start background service if permission is already granted.
+      try {
+        final perm = await Geolocator.checkPermission();
+        if (perm != LocationPermission.always && perm != LocationPermission.whileInUse) {
+          return false;
+        }
+      } catch (_) {
+        return false;
+      }
     }
 
     // Start persistent OS background service (stops ONLY on full phone shutdown)

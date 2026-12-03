@@ -180,9 +180,30 @@ class FirebaseBackendService {
 
     final uid = cred.user!.uid;
     final token = (await cred.user!.getIdToken(true)) ?? uid;
-    var snap = await _rtdb.ref('users/$uid').get();
-    if ((!snap.exists || snap.value is! Map) && cleanUser == 'superadmin') {
-      await _createSuperadminProfile(uid);
+    DataSnapshot snap;
+    try {
+      snap = await _rtdb.ref('users/$uid').get();
+    } catch (_) {
+      // Retry once after refreshing RTDB auth connection (handles account switch race)
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      snap = await _rtdb.ref('users/$uid').get();
+    }
+    if (!snap.exists || snap.value is! Map) {
+      if (cleanUser == 'superadmin') {
+        await _createSuperadminProfile(uid);
+      } else {
+        // Self-heal missing RTDB profile for a valid Firebase Auth user
+        await _rtdb.ref('users/$uid').set({
+          'username': cleanUser,
+          'displayName': cleanUser,
+          'role': 'user',
+          'avatarColor': '#FF2D6B',
+          'active': true,
+          'online': true,
+          'lastSeenAt': ServerValue.timestamp,
+          'createdAt': ServerValue.timestamp,
+        });
+      }
       snap = await _rtdb.ref('users/$uid').get();
     }
     if (!snap.exists || snap.value is! Map) {
