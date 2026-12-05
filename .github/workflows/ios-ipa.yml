@@ -1,0 +1,77 @@
+name: Build iOS IPA (unsigned)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to attach the IPA to"
+        required: true
+        default: "v1.0.2"
+  push:
+    tags:
+      - "ios-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.38.10"
+          channel: stable
+          cache: true
+
+      - name: Flutter pub get
+        working-directory: app
+        run: flutter pub get
+
+      - name: Build iOS (no codesign)
+        working-directory: app
+        run: flutter build ios --release --no-codesign
+
+      - name: Package unsigned IPA
+        working-directory: app
+        run: |
+          cd build/ios/iphoneos
+          mkdir -p Payload
+          cp -r Runner.app Payload/Runner.app
+          zip -qry pairchat-unsigned.ipa Payload
+          ls -lh pairchat-unsigned.ipa
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pairchat-ios-unsigned-ipa
+          path: app/build/ios/iphoneos/pairchat-unsigned.ipa
+
+      - name: Determine release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ github.event.inputs.release_tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF_NAME#ios-}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Attach IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          cd app/build/ios/iphoneos
+          mv pairchat-unsigned.ipa "pairchat-${TAG}-ios-unsigned.ipa"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "pairchat-${TAG}-ios-unsigned.ipa" --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" "pairchat-${TAG}-ios-unsigned.ipa" \
+              --repo "${{ github.repository }}" \
+              --title "PairChat ${TAG}" \
+              --notes "Imzosiz iOS IPA. Sideloadly / AltStore / TrollStore orqali o'rnating."
+          fi
