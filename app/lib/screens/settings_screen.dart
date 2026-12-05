@@ -22,9 +22,21 @@ class SettingsScreen extends StatelessWidget {
     return ListView(
       padding: EdgeInsets.fromLTRB(14, 12, 14, apple ? 110 : 24),
       children: [
-        Text(
-          'Sozlamalar',
-          style: TextStyle(fontSize: 28, fontWeight: FontWeight.w700, color: textColor),
+        ShaderMask(
+          shaderCallback: (bounds) => LinearGradient(
+            colors: apple
+                ? const [Color(0xFFFF6B9D), Color(0xFFC850C0)]
+                : const [Color(0xFFE91E63), Color(0xFFC2185B)],
+          ).createShader(bounds),
+          child: const Text(
+            'Sozlamalar',
+            style: TextStyle(
+              fontSize: 29,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.4,
+              color: Colors.white,
+            ),
+          ),
         ),
         const SizedBox(height: 12),
         if (user != null)

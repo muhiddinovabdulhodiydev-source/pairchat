@@ -174,7 +174,22 @@ class FirebaseBackendService {
         final snap = await _rtdb.ref('users/${cred.user!.uid}').get();
         return (token, _userFromMap(cred.user!.uid, _asMap(snap.value)).copyWith(online: true));
       } else {
-        throw ApiException('Firebase kirish xatosi: ${e.message ?? e.code}');
+        switch (e.code) {
+          case 'invalid-credential':
+          case 'wrong-password':
+          case 'user-not-found':
+            throw ApiException(
+                'Username yoki parol noto‘g‘ri. Superadmin akkauntni to‘g‘ri ochganiga va parol kamida 6 belgi ekaniga ishonch hosil qiling.');
+          case 'user-disabled':
+            throw ApiException('Akkaunt o‘chirilgan yoki bloklangan.');
+          case 'too-many-requests':
+            throw ApiException(
+                'Juda ko‘p urinish. Bir oz kuting va qayta urinib ko‘ring.');
+          case 'network-request-failed':
+            throw ApiException('Internet aloqasi yo‘q. Ulanishni tekshiring.');
+          default:
+            throw ApiException('Firebase kirish xatosi: ${e.message ?? e.code}');
+        }
       }
     }
 

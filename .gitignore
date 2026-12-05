@@ -15,3 +15,9 @@
 /app/android/.kotlin/
 /releases/
 /releases_v*/
+
+# Signing secrets (never commit)
+app/android/key.properties
+app/android/keystore/
+*.jks
+*.keystore

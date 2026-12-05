@@ -887,10 +887,16 @@ class _MessageBubble extends StatelessWidget {
         : Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(
-              gradient: isMine && isLove ? LiquidGlassTheme.loveBubbleGradient : null,
-              color: isMine && isLove
-                  ? null
-                  : (isMine ? Theme.of(context).colorScheme.primary : Colors.white),
+              gradient: isMine
+                  ? (isLove
+                      ? LiquidGlassTheme.loveBubbleGradient
+                      : const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [Color(0xFFFF4D8D), Color(0xFFE6247A)],
+                        ))
+                  : null,
+              color: isMine ? null : Colors.white,
               borderRadius: BorderRadius.only(
                 topLeft: const Radius.circular(18),
                 topRight: const Radius.circular(18),
@@ -902,10 +908,11 @@ class _MessageBubble extends StatelessWidget {
                   : Border.all(
                       color: isLove ? const Color(0xFFFBCFE8) : const Color(0xFFE5E7EB),
                     ),
-              boxShadow: isMine && isLove
+              boxShadow: isMine
                   ? [
                       BoxShadow(
-                        color: const Color(0xFFFF2D6B).withValues(alpha: 0.24),
+                        color: const Color(0xFFFF2D6B)
+                            .withValues(alpha: isLove ? 0.28 : 0.20),
                         blurRadius: 10,
                         offset: const Offset(0, 4),
                       ),

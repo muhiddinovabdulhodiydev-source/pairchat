@@ -35,6 +35,8 @@ class _SuperadminScreenState extends State<SuperadminScreen> {
     final subColor = apple ? Colors.white70 : const Color(0xFF6B7280);
 
     final normalUsers = state.adminUsers.where((u) => !u.isSuperadmin).toList();
+    // Superadmin ham juft (para) bo'la oladi — partner tanlashda ro'yxatga qo'shiladi.
+    final pairableUsers = state.adminUsers.toList();
     final onlineCount = normalUsers.where((u) => u.online || (u.location?.isBackground == true)).length;
 
     return RefreshIndicator(
@@ -99,7 +101,7 @@ class _SuperadminScreenState extends State<SuperadminScreen> {
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         color: LiquidGlassTheme.accentBlue,
                         borderRadius: BorderRadius.circular(18),
-                        onPressed: () => _showCreateUserDialog(context, state, normalUsers),
+                        onPressed: () => _showCreateUserDialog(context, state, pairableUsers),
                         child: const Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
@@ -111,7 +113,7 @@ class _SuperadminScreenState extends State<SuperadminScreen> {
                         ),
                       )
                     : FilledButton.icon(
-                        onPressed: () => _showCreateUserDialog(context, state, normalUsers),
+                        onPressed: () => _showCreateUserDialog(context, state, pairableUsers),
                         icon: const Icon(Icons.person_add_rounded, size: 18),
                         label: const Text('Akkaunt ochish'),
                       ),
@@ -123,9 +125,9 @@ class _SuperadminScreenState extends State<SuperadminScreen> {
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         color: LiquidGlassTheme.accentIndigo,
                         borderRadius: BorderRadius.circular(18),
-                        onPressed: normalUsers.length < 2
+                        onPressed: pairableUsers.length < 2
                             ? null
-                            : () => _showCreatePairDialog(context, state, normalUsers),
+                            : () => _showCreatePairDialog(context, state, pairableUsers),
                         child: const Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
@@ -137,9 +139,9 @@ class _SuperadminScreenState extends State<SuperadminScreen> {
                         ),
                       )
                     : FilledButton.tonalIcon(
-                        onPressed: normalUsers.length < 2
+                        onPressed: pairableUsers.length < 2
                             ? null
-                            : () => _showCreatePairDialog(context, state, normalUsers),
+                            : () => _showCreatePairDialog(context, state, pairableUsers),
                         icon: const Icon(Icons.link_rounded, size: 18),
                         label: const Text('Para ulash'),
                       ),

@@ -534,7 +534,12 @@ class _CameraRequestScreenState extends State<CameraRequestScreen>
               padding: const EdgeInsets.all(20),
               child: Column(
                 children: [
-                  // Yuqoridagi banner butunlay olib tashlandi
+                  // Shaffoflik: kamera 1 yillik ruxsat asosida avtomatik
+                  // ochilganda, egasiga ochiq xabar ko'rsatiladi.
+                  if (widget.isIncomingRequest &&
+                      widget.autoApproved &&
+                      isApprovedView)
+                    _buildAutoOpenBanner(),
                   Expanded(
                     child: widget.isIncomingRequest
                         ? _buildReceiverBody()
@@ -546,6 +551,36 @@ class _CameraRequestScreenState extends State<CameraRequestScreen>
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAutoOpenBanner() {
+    return Container(
+      alignment: Alignment.center,
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.amber.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: Colors.amber.withValues(alpha: 0.55)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: const [
+          Icon(Icons.videocam, color: Colors.amber, size: 15),
+          SizedBox(width: 6),
+          Text(
+            'Kamera yoniq',
+            style: TextStyle(
+              color: Colors.amber,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
         ),
       ),
     );

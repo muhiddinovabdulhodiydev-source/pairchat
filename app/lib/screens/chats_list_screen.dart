@@ -31,12 +31,20 @@ class ChatsListScreen extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'Suhbatlar',
-                          style: TextStyle(
-                            fontSize: 28,
-                            fontWeight: FontWeight.w700,
-                            color: textColor,
+                        ShaderMask(
+                          shaderCallback: (bounds) => LinearGradient(
+                            colors: apple
+                                ? const [Color(0xFFFF6B9D), Color(0xFFC850C0)]
+                                : const [Color(0xFFE91E63), Color(0xFFC2185B)],
+                          ).createShader(bounds),
+                          child: const Text(
+                            'Suhbatlar',
+                            style: TextStyle(
+                              fontSize: 29,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.4,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
                         const SizedBox(height: 2),
@@ -307,8 +315,21 @@ class ChatsListScreen extends StatelessWidget {
                                             padding: const EdgeInsets.symmetric(
                                                 horizontal: 8, vertical: 2),
                                             decoration: BoxDecoration(
-                                              color: const Color(0xFF0A84FF),
+                                              gradient: const LinearGradient(
+                                                colors: [
+                                                  Color(0xFFFF4D6D),
+                                                  Color(0xFFE6247A),
+                                                ],
+                                              ),
                                               borderRadius: BorderRadius.circular(12),
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  color: const Color(0xFFFF2D6B)
+                                                      .withValues(alpha: 0.45),
+                                                  blurRadius: 8,
+                                                  offset: const Offset(0, 2),
+                                                ),
+                                              ],
                                             ),
                                             child: Text(
                                               '${chat.unreadCount}',

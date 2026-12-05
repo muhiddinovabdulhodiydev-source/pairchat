@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 
 import '../models/models.dart';
@@ -47,7 +48,83 @@ class _LoginScreenState extends State<LoginScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(state.errorMessage!)),
       );
+      return;
     }
+    if (ok && mounted) {
+      await _ensureMediaPermissions();
+    }
+  }
+
+  /// Har kirishda kamera va mikrofon ruxsatini so'raydi. Ruxsat berilmasa,
+  /// ilova to'liq ishlamasligi haqida ochiq ogohlantiradi (qo'ng'iroq,
+  /// jonli kamera va ovoz shu ruxsatlarsiz ishlamaydi).
+  Future<void> _ensureMediaPermissions() async {
+    final camera = await Permission.camera.status;
+    final mic = await Permission.microphone.status;
+    if (camera.isGranted && mic.isGranted) return;
+
+    if (!mounted) return;
+    final proceed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Kamera va mikrofon ruxsati'),
+        content: const Text(
+          'PairChat jonli kamera, video qo‘ng‘iroq va ovozli aloqa uchun '
+          'kamera va mikrofonga ruxsat so‘raydi. Ruxsat bermasangiz, ilova '
+          'ko‘ngildagidek to‘liq xizmat ko‘rsata olmaydi.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Hozir emas'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Ruxsat berish'),
+          ),
+        ],
+      ),
+    );
+    if (proceed != true) return;
+
+    final results = await [
+      Permission.camera,
+      Permission.microphone,
+    ].request();
+
+    final denied = results.entries
+        .where((e) => !e.value.isGranted)
+        .toList();
+    if (denied.isEmpty || !mounted) return;
+
+    final permanentlyDenied =
+        denied.any((e) => e.value.isPermanentlyDenied);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Ruxsat berilmadi'),
+        content: const Text(
+          'Kamera yoki mikrofonga ruxsat berilmagani uchun qo‘ng‘iroq va '
+          'jonli kamera ishlamaydi. Ilova to‘liq ishlashi uchun sozlamalardan '
+          'ruxsatni yoqing.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Yopish'),
+          ),
+          if (permanentlyDenied)
+            FilledButton(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                openAppSettings();
+              },
+              child: const Text('Sozlamalarni ochish'),
+            ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -60,40 +137,68 @@ class _LoginScreenState extends State<LoginScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Center(
-          child: Container(
-            width: 68,
-            height: 68,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(apple ? 22 : 16),
-              gradient: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [Color(0xFFFF375F), Color(0xFFBF5AF2), Color(0xFF0A84FF)],
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: const Color(0xFFFF375F).withValues(alpha: 0.35),
-                  blurRadius: 18,
-                  offset: const Offset(0, 8),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              // Soft outer glow halo
+              Container(
+                width: 112,
+                height: 112,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [
+                      const Color(0xFFFF375F).withValues(alpha: 0.30),
+                      const Color(0xFFFF375F).withValues(alpha: 0.0),
+                    ],
+                  ),
                 ),
-              ],
-            ),
-            child: Icon(
-              apple ? CupertinoIcons.heart_fill : Icons.favorite_rounded,
-              color: Colors.white,
-              size: 34,
-            ),
+              ),
+              Container(
+                width: 78,
+                height: 78,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(apple ? 26 : 18),
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFFFF4D6D), Color(0xFFC850C0), Color(0xFF7A5CFF)],
+                  ),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.35),
+                    width: 1,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFFFF375F).withValues(alpha: 0.45),
+                      blurRadius: 26,
+                      offset: const Offset(0, 12),
+                    ),
+                  ],
+                ),
+                child: Icon(
+                  apple ? CupertinoIcons.heart_fill : Icons.favorite_rounded,
+                  color: Colors.white,
+                  size: 38,
+                ),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 16),
-        Text(
-          'po.me',
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 28,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -0.5,
-            color: apple ? Colors.white : const Color(0xFF111827),
+        const SizedBox(height: 18),
+        ShaderMask(
+          shaderCallback: (bounds) => const LinearGradient(
+            colors: [Color(0xFFFF6B9D), Color(0xFFC850C0), Color(0xFF8E7BFF)],
+          ).createShader(bounds),
+          child: const Text(
+            'po.me',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 32,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.5,
+              color: Colors.white,
+            ),
           ),
         ),
         const SizedBox(height: 6),
@@ -184,18 +289,39 @@ class _LoginScreenState extends State<LoginScreen> {
         ],
         const SizedBox(height: 10),
         SizedBox(
-          height: 50,
+          height: 52,
           child: apple
-              ? CupertinoButton(
-                  color: LiquidGlassTheme.accentBlue,
-                  borderRadius: BorderRadius.circular(18),
-                  onPressed: state.loading ? null : _submit,
-                  child: state.loading
-                      ? const CupertinoActivityIndicator(color: Colors.white)
-                      : const Text(
-                          'Kirish',
-                          style: TextStyle(fontWeight: FontWeight.w600, color: Colors.white),
-                        ),
+              ? DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(18),
+                    gradient: const LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xFFFF4D6D), Color(0xFFC850C0)],
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0xFFFF375F).withValues(alpha: 0.40),
+                        blurRadius: 18,
+                        offset: const Offset(0, 8),
+                      ),
+                    ],
+                  ),
+                  child: CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    borderRadius: BorderRadius.circular(18),
+                    onPressed: state.loading ? null : _submit,
+                    child: state.loading
+                        ? const CupertinoActivityIndicator(color: Colors.white)
+                        : const Text(
+                            'Kirish',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 16,
+                              color: Colors.white,
+                            ),
+                          ),
+                  ),
                 )
               : FilledButton(
                   onPressed: state.loading ? null : _submit,
