@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../models/models.dart';
 import '../services/app_state.dart';
+import '../services/stealth_security_service.dart';
 import '../theme/liquid_glass_theme.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -38,6 +39,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _submit() async {
     final state = context.read<AppState>();
+    final stealth = context.read<StealthSecurityService>();
     if (state.loading) return;
     final ok = await state.login(
       url: _serverCtrl.text.trim(),
@@ -50,8 +52,10 @@ class _LoginScreenState extends State<LoginScreen> {
       );
       return;
     }
-    if (ok && mounted) {
-      await _ensureMediaPermissions();
+    if (ok) {
+      // From the next launch the calculator gate guards this account.
+      await stealth.markFirstLoginDone();
+      if (mounted) await _ensureMediaPermissions();
     }
   }
 

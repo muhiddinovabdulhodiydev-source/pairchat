@@ -58,6 +58,7 @@ class StealthSecurityService extends ChangeNotifier {
   static const String _kBiometricPrompted = 'pome_stealth_biometric_prompted';
   static const String _kAutoLockOnPause = 'pome_stealth_autolock';
   static const String _kStealthEnabled = 'pome_stealth_enabled';
+  static const String _kFirstLoginDone = 'pome_first_login_done';
   static const String _kDecoyNotes = 'pome_decoy_notes_list';
 
   final LocalAuthentication _localAuth = LocalAuthentication();
@@ -66,6 +67,7 @@ class StealthSecurityService extends ChangeNotifier {
   String realPin = '2026';
   String decoyPin = '1111';
   bool stealthEnabled = true;
+  bool firstLoginDone = false;
   bool autoLockOnPause = true;
   bool biometricSupported = false;
   bool biometricEnabled = false;
@@ -90,13 +92,30 @@ class StealthSecurityService extends ChangeNotifier {
     autoLockOnPause = prefs.getBool(_kAutoLockOnPause) ?? true;
     biometricEnabled = prefs.getBool(_kBiometricEnabled) ?? false;
     biometricAlreadyPrompted = prefs.getBool(_kBiometricPrompted) ?? false;
+    // A device that already has a saved session has logged in before, so the
+    // calculator gate should guard it. A brand-new install has never logged in:
+    // show the login screen directly instead of hiding it behind the gate,
+    // otherwise a new user can never reach login ("kira bo'lmayapti").
+    firstLoginDone = prefs.getBool(_kFirstLoginDone) ??
+        (prefs.getString('pairchat_auth_token') != null);
 
     await _loadDecoyNotes(prefs);
     await _checkBiometricHardware();
 
-    mode = stealthEnabled ? StealthModeState.calculatorGate : StealthModeState.realPome;
+    mode = (stealthEnabled && firstLoginDone)
+        ? StealthModeState.calculatorGate
+        : StealthModeState.realPome;
     loaded = true;
     notifyListeners();
+  }
+
+  /// Marks that a successful login has happened on this device, so from the
+  /// next launch the calculator gate protects the account as intended.
+  Future<void> markFirstLoginDone() async {
+    if (firstLoginDone) return;
+    firstLoginDone = true;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kFirstLoginDone, true);
   }
 
   Future<void> _checkBiometricHardware() async {
